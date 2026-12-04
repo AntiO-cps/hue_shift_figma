@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
+import { isAnimatedImage, neutralImage, rasterTransform } from '../src/image-color.ts';
 import { previewColor } from '../src/protocol.ts';
 import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit } from '../src/wheel.ts';
 
@@ -24,10 +25,11 @@ function shape(id, fills, options = {}) {
 
 const mixed = Symbol('mixed');
 
-function runPlugin(selection) {
+function runPlugin(selection, { metadata = new Map(), images = new Map(), nodes = selection } = {}) {
   const messages = [];
   const events = new Map();
-  const currentPage = { id: 'page', selection };
+  const currentPage = { id: 'page', type: 'PAGE', selection };
+  for (const node of nodes) node.parent = currentPage;
   const ui = {
     postMessage: message => messages.push(JSON.parse(JSON.stringify(message))),
   };
@@ -38,6 +40,19 @@ function runPlugin(selection) {
     showUI() {},
     commitUndo() { undoSteps++; },
     loadFontAsync: () => Promise.resolve(),
+    root: {
+      getPluginDataKeys: () => [...metadata.keys()],
+      getPluginData: key => metadata.get(key) ?? '',
+      setPluginData: (key, value) => { if (value) metadata.set(key, value); else metadata.delete(key); },
+    },
+    getImageByHash: hash => images.has(hash) ? { getBytesAsync: async () => images.get(hash) } : null,
+    createImage: bytes => {
+      const hash = 'new-image-' + images.size;
+      images.set(hash, bytes);
+      return { hash };
+    },
+    getNodeByIdAsync: async id => nodes.find(node => node.id === id),
+    viewport: { scrollAndZoomIntoView() {} },
   };
   vm.runInNewContext(compiled.outputFiles[0].text, { figma, __html__: '' });
   ui.onmessage({ type: 'ready' });
@@ -45,6 +60,9 @@ function runPlugin(selection) {
   return {
     get message() { return messages.at(-1); },
     get undoSteps() { return undoSteps; },
+    get selection() { return currentPage.selection; },
+    messages,
+    messageFromUI(message) { ui.onmessage(message); },
     send(type, edit, session) {
       ui.onmessage({ type, edit, session: session ?? messages.at(-1)?.session });
     },
@@ -341,6 +359,94 @@ test('returning to a recolored text layer restores original runs after Figma mer
   plugin.send('reset');
   assert.equal(toHex(paints[0][0].color), '#FF0000');
   assert.equal(toHex(paints[1][0].color), '#0000FF');
+});
+
+test('raster HSB edits and colorize preserve alpha and use the same tone curve', () => {
+  const source = Uint8ClampedArray.from([255, 0, 0, 71, 64, 128, 192, 255]);
+  const edited = new Uint8ClampedArray(source.length);
+  rasterTransform({ ...neutralImage, hue: 120 })(source, edited);
+  assert.deepEqual([...edited.slice(0, 4)], [0, 255, 0, 71]);
+
+  rasterTransform({ ...neutralImage, colorize: true, hue: 240, saturation: 50 })(source, edited);
+  assert.ok(edited[2] > edited[0] && edited[0] === edited[1]);
+  assert.equal(edited[3], 71);
+
+  rasterTransform({ ...neutralImage, contrast: -100 })(source, edited);
+  assert.deepEqual([...edited], [128, 128, 128, 71, 128, 128, 128, 255]);
+  rasterTransform(neutralImage)(source, edited);
+  assert.deepEqual(edited, source);
+});
+
+test('animation detection protects multi-frame GIF, PNG and WebP', () => {
+  const gif = Uint8Array.from(Buffer.from('R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7', 'base64'));
+  assert.ok(!isAnimatedImage(gif));
+  const imageBlock = Array.from(gif).indexOf(0x2c);
+  const more = Uint8Array.from([...gif.slice(0, -1), ...gif.slice(imageBlock)]);
+  assert.ok(isAnimatedImage(more));
+  assert.ok(isAnimatedImage(Uint8Array.from([0x89, ...Buffer.from('PNG'), 13, 10, 26, 10,
+    0, 0, 0, 0, ...Buffer.from('acTL'), 0, 0, 0, 0])));
+  assert.ok(isAnimatedImage(Uint8Array.from([...Buffer.from('RIFF'), 0, 0, 0, 0, ...Buffer.from('WEBPVP8X'),
+    0, 0, 0, 0, 2])));
+});
+
+test('staged images write only on Apply and preserve Figma paint metadata and undo', async () => {
+  const image = {
+    type: 'IMAGE', imageHash: 'existing', scaleMode: 'CROP',
+    imageTransform: [[0.6, 0, 0.3], [0, 0.25, 0.1]], opacity: 0.42,
+    filters: { contrast: 0.21 }, blendMode: 'MULTIPLY',
+  };
+  const picture = shape('a', [image], { name: 'Cropped image' });
+  const elsewhere = shape('b', [image], { name: 'Unselected copy' });
+  const protectedPicture = shape('c', [image], { fillStyleId: 'linked' });
+  const images = new Map([['existing', Uint8Array.of(10, 20)]]);
+  const metadata = new Map();
+  const plugin = runPlugin([picture, protectedPicture], { images, metadata, nodes: [picture, elsewhere, protectedPicture] });
+  const { session } = plugin.message;
+  assert.deepEqual(plugin.message.images, [{ hash: 'existing', name: 'Cropped image', count: 1 }]);
+  assert.equal(plugin.message.swatches.length, 0);
+  plugin.messageFromUI({ type: 'load-image', request: 1, session, hash: 'existing' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(plugin.message.type, 'image-data');
+  assert.equal(plugin.message.bytes[0], 10);
+  plugin.messageFromUI({ type: 'store-image', request: 2, job: 1, session, hash: 'existing', bytes: Uint8Array.of(40) });
+  assert.equal(plugin.message.ok, true);
+  assert.equal(picture.fills[0], image);
+
+  plugin.messageFromUI({ type: 'apply-images', job: 1, session });
+  assert.equal(picture.fills[0].imageHash, 'new-image-1');
+  assert.deepEqual({ ...picture.fills[0], imageHash: 'existing' }, image);
+  assert.equal(elsewhere.fills[0], image);
+  assert.equal(protectedPicture.fills[0], image);
+  assert.deepEqual(plugin.messages.findLast(message => message.type === 'edited-layers').layers,
+    [{ id: 'a', name: 'Cropped image' }]);
+  plugin.send('undo');
+  assert.equal(picture.fills[0], image);
+  plugin.send('redo');
+  assert.equal(picture.fills[0].imageHash, 'new-image-1');
+  assert.ok(metadata.has('edited-layer/a'));
+});
+
+test('changing selection cancels staged images and previously edited layers can be located after reopening', async () => {
+  const image = { type: 'IMAGE', imageHash: 'existing', scaleMode: 'FIT' };
+  const picture = shape('picture', [image], { name: 'Picture' });
+  const colorLayer = shape('color', [solid('#FF0000')], { name: 'Colored layer' });
+  const images = new Map([['existing', Uint8Array.of(10)]]);
+  const metadata = new Map();
+  const nodes = [picture, colorLayer];
+  const plugin = runPlugin([picture], { images, metadata, nodes });
+  const { session } = plugin.message;
+  plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing', bytes: Uint8Array.of(20) });
+  plugin.select([colorLayer]);
+  plugin.messageFromUI({ type: 'apply-images', job: 1, session });
+  assert.equal(picture.fills[0], image);
+  plugin.send('checkpoint', edit({ hue: 120 }));
+  const reopened = runPlugin([picture], { images, metadata, nodes });
+  reopened.messageFromUI({ type: 'edited-layers' });
+  assert.deepEqual(reopened.message.layers, [{ id: 'color', name: 'Colored layer' }]);
+  reopened.messageFromUI({ type: 'locate-layer', id: 'color' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(reopened.selection[0], colorLayer);
+  assert.equal(reopened.message.type, 'layer-located');
 });
 
 test('manifest uses local outputs and forbids network access', async () => {

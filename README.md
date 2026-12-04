@@ -24,6 +24,13 @@ npm run build
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
 - Use the reset icon to restore the selected colors to their original values from this plugin run. The cache survives selection changes until you close the plugin.
 
+### Images and edited layers
+
+- A selection with image fills shows the image editor. When the selection also contains editable colors, use **Colors** or **Images** to switch views.
+- Adjust HSB, Brightness, Contrast and Exposure in the preview. Turn on **Colorize** to apply one hue to the image while retaining its tonal variation. Click **Apply** to update the selected image fills. The preview uses the source image. Figma retains the fill’s crop, opacity, blend mode and existing filters.
+- Each Apply is one undo step. The reset icon clears a draft or restores the selected paints to the values before this plugin run. Animated sources and linked styles are skipped.
+- Open **Edited layers** in the toolbar and select a layer to locate it on the canvas. The document retains the list across selection changes and plugin sessions.
+
 Hue Shift changes editable solid fills, strokes, text fills and gradient stops. It preserves opacity, gradient positions, styles and variable bindings.
 
 The build embeds the Latin variable versions of [Plus Jakarta Sans](https://fonts.google.com/specimen/Plus+Jakarta+Sans) and [JetBrains Mono](https://fonts.google.com/specimen/JetBrains+Mono). Their SIL Open Font Licenses are in `src/fonts`. The build also embeds the [Iconify MDI](https://icon-sets.iconify.design/mdi/) icons used in the interface.

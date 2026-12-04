@@ -2,7 +2,8 @@ import {
   adjustColor, clamp, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
-import { type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
+import { mountImageEditor } from './image-editor.ts';
+import { type Edit, type EditedLayer, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -15,6 +16,13 @@ const wheelFade = element('wheel-fade');
 const toneChannels = document.querySelectorAll('#wheel-tone feComponentTransfer > *');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const modesGroup = element('modes');
+const imageHeading = element('image-heading');
+const viewSwitch = element('view-switch');
+const layerDialog = element<HTMLDialogElement>('layers-dialog');
+const layerList = element('layers-list');
+const layerMessage = element('layers-message');
+const colorView = element('color-view');
+const imageView = element('image-editor');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
 const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
@@ -43,6 +51,8 @@ const wheelControls = {
 };
 let session = 0;
 let swatches: Swatch[] = [];
+let images: ImageSource[] = [];
+let view: 'colors' | 'images' = 'colors';
 let active = '';
 let adjustments: Adjustments = { ...neutral };
 let targets: Record<string, Target> = {};
@@ -179,14 +189,51 @@ function render() {
   editorButton.hidden = !available;
   element<HTMLFieldSetElement>('color-controls').disabled = !available;
   element<HTMLFieldSetElement>('tone-controls').disabled = !available;
-  resetButton.disabled = !available || !hasOriginals &&
-    !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
+  refreshReset();
 
   for (const [key, field] of wheelFields) {
     const value = activePosition?.[key] ?? 0;
     field.setValue(key === 'h' ? value : value * 100);
   }
   for (const [key, field] of toneFields) field.setValue(adjustments[key]);
+}
+
+function refreshReset() {
+  resetButton.disabled = view === 'images'
+    ? imageEditor.isBusy() || !hasOriginals && !imageEditor.hasDraft()
+    : !swatches.length || !hasOriginals && !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
+}
+
+function showView(next: typeof view) {
+  view = next;
+  const photos = view === 'images';
+  colorView.hidden = modesGroup.hidden = lock.hidden = photos;
+  imageView.hidden = imageHeading.hidden = !photos;
+  const resetLabel = photos ? 'Reset image adjustments' : 'Reset to original colors';
+  resetButton.setAttribute('aria-label', resetLabel);
+  resetButton.title = resetLabel;
+  viewSwitch.hidden = !(images.length && swatches.length);
+  for (const button of viewSwitch.querySelectorAll<HTMLButtonElement>('button')) {
+    button.setAttribute('aria-pressed', String(button.value === view));
+  }
+  imageEditor.show(photos);
+  refreshReset();
+}
+
+function showEditedLayers(layers: EditedLayer[]) {
+  layerList.replaceChildren(...layers.map(layer => {
+    const item = document.createElement('li');
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = layer.name;
+    button.addEventListener('click', () => {
+      layerMessage.textContent = '';
+      send({ type: 'locate-layer', id: layer.id });
+    });
+    item.append(button);
+    return item;
+  }));
+  layerMessage.textContent = layers.length ? '' : 'No edited layers yet.';
 }
 
 function activate(id: string) {
@@ -421,6 +468,7 @@ function makeControl(
   update: (value: number, extend: boolean) => void,
   reset: (extend: boolean) => void,
   end = () => {},
+  recordChanges = true,
 ): Control {
   const row = document.createElement('div');
   row.className = 'control';
@@ -451,11 +499,11 @@ function makeControl(
 
   let pointerEdit = false;
   range.addEventListener('pointerdown', () => {
-    if (pendingSlider && pendingSlider !== id) checkpoint();
+    if (recordChanges && pendingSlider && pendingSlider !== id) checkpoint();
     pointerEdit = true;
   });
   range.addEventListener('keydown', () => {
-    if (pendingSlider) checkpoint();
+    if (recordChanges && pendingSlider) checkpoint();
     pointerEdit = false;
   });
   range.addEventListener('focus', showLock);
@@ -466,6 +514,7 @@ function makeControl(
   range.addEventListener('input', () => update(range.valueAsNumber, shiftHeld));
   range.addEventListener('change', () => {
     end();
+    if (!recordChanges) return;
     if (pointerEdit) {
       clearSliderCheckpoint();
       pendingSlider = id;
@@ -479,7 +528,7 @@ function makeControl(
     event.preventDefault();
     end();
     reset(event.shiftKey);
-    checkpoint();
+    if (recordChanges) checkpoint();
   });
   input.addEventListener('input', () => {
     if (input.value && input.validity.valid) update(input.valueAsNumber, false);
@@ -487,7 +536,7 @@ function makeControl(
   input.addEventListener('blur', () => {
     input.value = range.value;
     end();
-    checkpoint();
+    if (recordChanges) checkpoint();
   });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') input.blur();
@@ -545,6 +594,21 @@ for (const key of ['brightness', 'contrast', 'exposure'] as const) {
   element('tone-controls').append(control.row);
 }
 element('adjustments').addEventListener('submit', event => event.preventDefault());
+
+const imageEditor = mountImageEditor(imageView, send,
+  (id, fields, update, reset) => makeControl(id, fields, update, reset, undefined, false), refreshReset);
+
+viewSwitch.addEventListener('click', event => {
+  const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
+  if (!target || imageEditor.isBusy()) return;
+  if (pendingSlider) checkpoint();
+  showView(target.value as typeof view);
+});
+element('edited-layers').addEventListener('click', () => {
+  if (!layerDialog.open) layerDialog.showModal();
+  send({ type: 'edited-layers' });
+});
+element('close-layers').addEventListener('click', () => layerDialog.close());
 
 const fieldLabels: Record<ColorFormat, string[]> = {
   HEX: ['HEX'],
@@ -668,6 +732,10 @@ editorFields.addEventListener('keydown', event => {
 editorButton.addEventListener('click', () => openEditor(active));
 
 resetButton.addEventListener('click', () => {
+  if (view === 'images' && imageEditor.hasDraft()) {
+    imageEditor.resetDraft();
+    return;
+  }
   checkpoint();
   send({ type: 'reset', session });
 });
@@ -675,7 +743,7 @@ resetButton.addEventListener('click', () => {
 window.addEventListener('keydown', event => {
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
-  if (editor.open || focused instanceof HTMLInputElement && focused.type !== 'range') return;
+  if (editor.open || layerDialog.open || focused instanceof HTMLInputElement && focused.type !== 'range') return;
   const key = event.key.toLowerCase();
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
@@ -688,6 +756,22 @@ window.addEventListener('keydown', event => {
 window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: PluginMessage }>) => {
   const message = event.data?.pluginMessage;
   if (!message) return;
+  if (message.type === 'edited-layers') {
+    showEditedLayers(message.layers);
+    return;
+  }
+  if (message.type === 'layer-unavailable') {
+    layerMessage.textContent = 'This layer is no longer available.';
+    return;
+  }
+  if (message.type === 'layer-located') {
+    if (layerDialog.open) layerDialog.close();
+    return;
+  }
+  if (message.type === 'image-data' || message.type === 'image-stored' || message.type === 'images-applied') {
+    imageEditor.receive(message);
+    return;
+  }
   if (message.type === 'warning' && message.session === session) {
     notice.textContent = message.text;
     notice.hidden = false;
@@ -711,8 +795,11 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   loadEdit();
   hasOriginals = message.hasOriginals;
   swatches = message.swatches;
+  images = message.images ?? [];
+  imageEditor.select(session, images);
+  showView(images.length && (!swatches.length || view === 'images') ? 'images' : 'colors');
   active = swatches[0]?.id ?? '';
-  empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with editable colors';
+  empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
   notice.textContent = `Protected colors skipped: ${message.protectedCount}`;
   notice.hidden = !swatches.length || message.protectedCount === 0;
   fillPalette();

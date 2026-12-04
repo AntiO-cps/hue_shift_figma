@@ -29,3 +29,15 @@ export function mapPaintColors(
 }
 
 export const swatchId = toHex;
+
+export function replaceImageHashes(paints: readonly Paint[], replacements: ReadonlyMap<string, string>): readonly Paint[] {
+  let changed = false;
+  const result = paints.map(paint => {
+    if (paint.type !== 'IMAGE' || !paint.imageHash || paint.visible === false) return paint;
+    const imageHash = replacements.get(paint.imageHash);
+    if (!imageHash || imageHash === paint.imageHash) return paint;
+    changed = true;
+    return { ...paint, imageHash };
+  });
+  return changed ? result : paints;
+}

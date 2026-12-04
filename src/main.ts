@@ -1,11 +1,12 @@
 import { neutral } from './color.ts';
-import { mapPaintColors, swatchId } from './paints.ts';
-import { previewColor, type Edit, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
+import { mapPaintColors, replaceImageHashes, swatchId } from './paints.ts';
+import { previewColor, type Edit, type EditedLayer, type ImageSource, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
 
 type PaintList = readonly Paint[];
 type TextSpan = { start: number; end: number };
 type Slot = {
   nodeId: string;
+  layerName: string;
   part: string;
   span?: TextSpan;
   original: PaintList;
@@ -32,9 +33,76 @@ const originals = new Map<string, Map<string, CachedPaint>>();
 let page: PageNode | undefined;
 let selected: readonly SceneNode[] = [];
 let session = 0;
+let imageSources = new Map<string, ImageSource>();
+let stagedImages: { job: number; replacements: Map<string, string> } | undefined;
+const editedLayers = new Map<string, EditedLayer & { time: number }>();
+const layerKeyPrefix = 'edited-layer/';
+let locatingLayer = 0;
+let closing = false;
 
 function post(message: PluginMessage) {
-  figma.ui.postMessage(message);
+  if (!closing) figma.ui.postMessage(message);
+}
+
+function postEditedLayers() {
+  const layers = [...editedLayers.values()].sort((a, b) => b.time - a.time)
+    .map(({ id, name }) => ({ id, name }));
+  post({ type: 'edited-layers', session, layers });
+}
+
+function loadEditedLayers() {
+  for (const key of figma.root?.getPluginDataKeys() ?? []) {
+    if (!key.startsWith(layerKeyPrefix)) continue;
+    try {
+      const id = key.slice(layerKeyPrefix.length);
+      const { name, time } = JSON.parse(figma.root.getPluginData(key));
+      if (typeof name === 'string' && Number.isFinite(time)) editedLayers.set(id, { id, name, time });
+    } catch {
+      // Ignore outdated or malformed metadata.
+    }
+  }
+  postEditedLayers();
+}
+
+function recordEditedLayers(changes: PaintChange[]) {
+  const time = Date.now();
+  for (const { slot } of changes) {
+    if (editedLayers.get(slot.nodeId)?.time === time) continue;
+    const layer = { id: slot.nodeId, name: slot.layerName, time };
+    editedLayers.set(layer.id, layer);
+    try {
+      figma.root?.setPluginData(layerKeyPrefix + layer.id, JSON.stringify({ name: layer.name, time }));
+    } catch {
+      // The list remains available for this run if the file cannot store plugin data.
+    }
+  }
+  if (changes.length) postEditedLayers();
+}
+
+async function locateLayer(id: string) {
+  if (!editedLayers.has(id)) return;
+  const request = ++locatingLayer;
+  try {
+    const node = await figma.getNodeByIdAsync(id);
+    if (request !== locatingLayer) return;
+    if (!node || !('visible' in node)) {
+      editedLayers.delete(id);
+      figma.root?.setPluginData(layerKeyPrefix + id, '');
+      postEditedLayers();
+      post({ type: 'layer-unavailable', id });
+      return;
+    }
+    let parent = node.parent;
+    while (parent && parent.type !== 'PAGE') parent = parent.parent;
+    if (!parent) return;
+    if (parent.id !== figma.currentPage.id) await figma.setCurrentPageAsync(parent);
+    if (request !== locatingLayer || node.removed) return;
+    figma.currentPage.selection = [node];
+    figma.viewport.scrollAndZoomIntoView([node]);
+    post({ type: 'layer-located', id });
+  } catch {
+    if (request === locatingLayer) post({ type: 'layer-unavailable', id });
+  }
 }
 
 function sameSelection() {
@@ -106,6 +174,8 @@ async function readSelection(commit = false) {
   page = figma.currentPage;
   selected = [...page.selection];
   slots.length = 0;
+  stagedImages = undefined;
+  const images = imageSources = new Map<string, ImageSource>();
 
   const swatches = new Map<string, Swatch>();
   const pending: Promise<void>[] = [];
@@ -136,9 +206,24 @@ async function readSelection(commit = false) {
       return color;
     }, linked);
 
-    if (!hasColor) return;
+    let hasImage = false;
+    for (const paint of original) {
+      if (paint.type !== 'IMAGE' || !paint.imageHash || paint.visible === false) continue;
+      if (linked || unavailable) {
+        protectedCount++;
+        continue;
+      }
+      const source = images.get(paint.imageHash);
+      if (source) source.count++;
+      else images.set(paint.imageHash, { hash: paint.imageHash, name: node.name, count: 1 });
+      hasImage = true;
+    }
+    if (!hasColor && !hasImage) return;
     const initial = JSON.stringify(original);
-    slots.push({ nodeId: node.id, part, span, original, read, write, initial, expected: initial, unavailable: false });
+    slots.push({
+      nodeId: node.id, layerName: node.name || 'Layer', part, span, original,
+      read, write, initial, expected: initial, unavailable: false,
+    });
   }
 
   for (const node of selectedNodes([...selected].reverse())) {
@@ -160,7 +245,7 @@ async function readSelection(commit = false) {
         };
         const write = (paints: PaintList) => node.setRangeFills(start, end, [...paints]);
         if (fillStyleId || !fills.some(paint => paint.visible !== false &&
-          (paint.type === 'SOLID' || 'gradientStops' in paint))) {
+          (paint.type === 'SOLID' || paint.type === 'IMAGE' || 'gradientStops' in paint))) {
           capture(node, part, fills, Boolean(fillStyleId), read, write, false, span);
           continue;
         }
@@ -192,12 +277,12 @@ async function readSelection(commit = false) {
   if (pending.length) await Promise.all(pending);
   if (current !== session || !sameSelection()) return;
   post({
-    type: 'selection', session, swatches: [...swatches.values()], protectedCount,
+    type: 'selection', session, swatches: [...swatches.values()], images: [...images.values()], protectedCount,
     hasOriginals: selectionHasOriginals(),
   });
 }
 
-function writeColor(slot: Slot, paints: PaintList, original: PaintList): PaintList {
+function writePaints(slot: Slot, paints: PaintList, original: PaintList): PaintList {
   slot.write(paints);
   const result = slot.read();
   if (!result) throw new Error('Color property unavailable after update');
@@ -216,12 +301,15 @@ function warnSkipped(skipped: number) {
   if (skipped) post({ type: 'warning', session, text: `Colors that could not be updated: ${skipped}` });
 }
 
-function render(edit?: Edit) {
-  currentEdit = edit;
+function writeSelection(
+  next: (slot: Slot, live: PaintList, saved?: CachedPaint) => PaintList,
+  matches: (slot: Slot, saved?: CachedPaint) => boolean = () => true,
+) {
+  const editedNodes = new Set<string>();
   let skipped = 0;
   for (const slot of slots) {
     const saved = originals.get(slot.nodeId)?.get(slot.part);
-    if (!edit && !saved) continue;
+    if (!matches(slot, saved)) continue;
     if (slot.unavailable) {
       skipped++;
       continue;
@@ -231,24 +319,71 @@ function render(edit?: Edit) {
       const live = slot.read();
       if (!live || JSON.stringify(live) !== slot.expected) {
         forgetOriginal(slot.nodeId, slot.part);
-        throw new Error('Color property changed since selection');
+        throw new Error('Paint changed since selection');
       }
-
-      const original = saved?.original ?? slot.original;
-      const paints = edit
-        ? mapPaintColors(slot.original, (color, linked) => linked ? color : previewColor(color, swatchId(color), edit))
-        : original;
+      const paints = next(slot, live, saved);
       if (JSON.stringify(paints) === slot.expected) continue;
 
+      const original = saved?.original ?? slot.original;
       const existing = pendingChanges.get(slot);
-      const after = writeColor(slot, paints, original);
+      const after = writePaints(slot, paints, original);
       pendingChanges.set(slot, { slot, before: existing?.before ?? live, after, original });
+      editedNodes.add(slot.nodeId);
     } catch {
       slot.unavailable = true;
       skipped++;
     }
   }
+  return { updated: editedNodes.size, skipped };
+}
+
+function render(edit?: Edit) {
+  currentEdit = edit;
+  const { skipped } = writeSelection((slot, live, saved) => edit
+    ? mapPaintColors(slot.original, (color, linked) => linked ? color : previewColor(color, swatchId(color), edit))
+    : saved?.original ?? live,
+    (_slot, saved) => Boolean(edit || saved),
+  );
   warnSkipped(skipped);
+}
+
+async function loadImage(message: Extract<UIMessage, { type: 'load-image' }>) {
+  let bytes: Uint8Array | null = null;
+  try {
+    if (imageSources.has(message.hash)) bytes = await figma.getImageByHash(message.hash)?.getBytesAsync() ?? null;
+  } catch {
+    // The backing image might be unavailable while the file is offline.
+  }
+  if (message.session === session && sameSelection()) {
+    post({ type: 'image-data', session, request: message.request, bytes });
+  }
+}
+
+function storeImage(message: Extract<UIMessage, { type: 'store-image' }>) {
+  let ok = false;
+  try {
+    if (imageSources.has(message.hash)) {
+      if (stagedImages?.job !== message.job) stagedImages = { job: message.job, replacements: new Map() };
+      stagedImages.replacements.set(message.hash, figma.createImage(message.bytes).hash);
+      ok = true;
+    }
+  } catch {
+    // Figma validates the encoded image and its dimensions.
+  }
+  post({ type: 'image-stored', session, request: message.request, ok });
+}
+
+function applyImages(job: number) {
+  const replacements = stagedImages?.job === job ? stagedImages.replacements : new Map<string, string>();
+  stagedImages = undefined;
+  checkpoint();
+  const { updated, skipped } = writeSelection(
+    (_slot, live) => replaceImageHashes(live, replacements),
+    slot => slot.original.some(paint =>
+      paint.type === 'IMAGE' && paint.visible !== false && Boolean(paint.imageHash && replacements.has(paint.imageHash))),
+  );
+  post({ type: 'images-applied', session, updated, skipped });
+  if (updated) void readSelection(true);
 }
 
 function checkpoint() {
@@ -258,6 +393,7 @@ function checkpoint() {
     JSON.stringify(change.before) !== JSON.stringify(change.after));
   if (changes.length || edited) {
     past.push({ session, before: initialEdit, after: currentEdit, changes });
+    recordEditedLayers(changes);
     if (past.length > 60) past.shift();
     future.length = 0;
   }
@@ -276,7 +412,7 @@ async function restoreHistory(undo: boolean) {
     try {
       const expected = undo ? after : before;
       if (JSON.stringify(slot.read()) !== JSON.stringify(expected)) continue;
-      writeColor(slot, undo ? before : after, original);
+      writePaints(slot, undo ? before : after, original);
       applied.push(change);
     } catch {
       // Deleted or newly protected layers cannot be restored.
@@ -295,18 +431,42 @@ async function restoreHistory(undo: boolean) {
 
 figma.showUI(__html__, { width: 384, height: 632 });
 
+figma.on('close', () => {
+  closing = true;
+  checkpoint();
+});
+
 figma.on('selectionchange', () => {
   if (!sameSelection()) void readSelection(true);
 });
 
 figma.ui.onmessage = (message: UIMessage) => {
   if (message.type === 'ready') {
+    loadEditedLayers();
     void readSelection();
+    return;
+  }
+  if (message.type === 'edited-layers') {
+    if (pendingChanges.size) checkpoint();
+    else postEditedLayers();
+    return;
+  }
+  if (message.type === 'locate-layer') {
+    void locateLayer(message.id);
     return;
   }
   if (message.session !== session || !sameSelection()) return;
 
   switch (message.type) {
+    case 'load-image':
+      void loadImage(message);
+      break;
+    case 'store-image':
+      storeImage(message);
+      break;
+    case 'apply-images':
+      applyImages(message.job);
+      break;
     case 'undo':
     case 'redo':
       void restoreHistory(message.type === 'undo');

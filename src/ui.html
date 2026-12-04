@@ -13,9 +13,13 @@
         <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
         <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
       </div>
+      <span class="image-heading" id="image-heading" hidden>Image Adjustments</span>
       <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" title="Link color nodes · Hold Shift to toggle while dragging">
         <!-- mdi:lock-open-variant-outline -->
         <!-- mdi:lock-outline -->
+      </button>
+      <button type="button" class="icon-button" id="edited-layers" aria-label="Edited layers" title="Edited layers">
+        <!-- mdi:layers-outline -->
       </button>
       <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
         <!-- mdi:restart -->
@@ -23,41 +27,61 @@
     </header>
 
     <div class="workspace">
-      <section class="palette" aria-label="Selection colors">
-        <div class="wheel-stage">
-          <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
-            <svg class="wheel-filter" width="0" height="0" aria-hidden="true" focusable="false">
-              <filter id="wheel-tone" color-interpolation-filters="sRGB">
-                <feComponentTransfer>
-                  <feFuncR type="table"></feFuncR>
-                  <feFuncG type="table"></feFuncG>
-                  <feFuncB type="table"></feFuncB>
-                </feComponentTransfer>
-              </filter>
-            </svg>
-            <div class="wheel-disc" id="wheel-disc"></div>
-            <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
-            <div class="wheel-grid"></div>
-            <div class="wheel-center"></div>
-            <div class="needle" id="needle" hidden></div>
-            <div class="wheel-markers" id="markers"></div>
+      <div class="view-switch" id="view-switch" role="group" aria-label="Selection type" hidden>
+        <button type="button" value="colors" aria-pressed="true">Colors</button>
+        <button type="button" value="images" aria-pressed="false">Images</button>
+      </div>
+      <div id="color-view">
+        <section class="palette" aria-label="Selection colors">
+          <div class="wheel-stage">
+            <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
+              <svg class="wheel-filter" width="0" height="0" aria-hidden="true" focusable="false">
+                <filter id="wheel-tone" color-interpolation-filters="sRGB">
+                  <feComponentTransfer>
+                    <feFuncR type="table"></feFuncR>
+                    <feFuncG type="table"></feFuncG>
+                    <feFuncB type="table"></feFuncB>
+                  </feComponentTransfer>
+                </filter>
+              </svg>
+              <div class="wheel-disc" id="wheel-disc"></div>
+              <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
+              <div class="wheel-grid"></div>
+              <div class="wheel-center"></div>
+              <div class="needle" id="needle" hidden></div>
+              <div class="wheel-markers" id="markers"></div>
+            </div>
           </div>
-        </div>
-        <div class="palette-bar">
-          <span class="empty" id="empty" role="status">Select a layer</span>
-          <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
-          <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
-            <span class="hex-text" id="current-hex">—</span>
-            <!-- mdi:pencil-outline -->
-          </button>
-        </div>
-        <div class="notice" id="notice" role="status" hidden></div>
-      </section>
+          <div class="palette-bar">
+            <span class="empty" id="empty" role="status">Select a layer</span>
+            <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
+            <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
+              <span class="hex-text" id="current-hex">—</span>
+              <!-- mdi:pencil-outline -->
+            </button>
+          </div>
+          <div class="notice" id="notice" role="status" hidden></div>
+        </section>
 
-      <form class="adjustments" id="adjustments">
-        <fieldset id="color-controls" disabled><legend>Wheel Color</legend></fieldset>
-        <fieldset id="tone-controls" disabled><legend>Tone</legend></fieldset>
-      </form>
+        <form class="adjustments" id="adjustments">
+          <fieldset id="color-controls" disabled><legend>Wheel Color</legend></fieldset>
+          <fieldset id="tone-controls" disabled><legend>Tone</legend></fieldset>
+        </form>
+      </div>
+      <section class="image-editor" id="image-editor" aria-label="Image adjustments" hidden>
+        <div class="image-stage">
+          <canvas id="image-preview" aria-label="Image adjustment preview" hidden></canvas>
+          <span id="image-status" role="status">Loading image…</span>
+        </div>
+        <select id="image-sources" aria-label="Preview image" hidden></select>
+        <fieldset id="image-color-controls" disabled><legend>Image Color</legend></fieldset>
+        <fieldset id="image-tone-controls" disabled><legend>Tone</legend></fieldset>
+        <footer class="image-actions">
+          <label class="colorize-control"><input type="checkbox" id="image-colorize">Colorize</label>
+          <button type="button" class="apply-button" id="apply-images" disabled>Apply</button>
+        </footer>
+        <p class="notice" id="image-message" role="status"></p>
+      </section>
     </div>
 
   </main>
@@ -85,6 +109,16 @@
       </div>
       <p class="editor-error" id="editor-error" role="status"></p>
     </form>
+  </dialog>
+  <dialog id="layers-dialog" aria-labelledby="layers-title">
+    <header class="editor-header">
+      <h2 id="layers-title">Edited layers</h2>
+      <button type="button" class="icon-button close-button" id="close-layers" aria-label="Close edited layers">
+        <!-- mdi:close -->
+      </button>
+    </header>
+    <ul id="layers-list"></ul>
+    <p class="notice" id="layers-message" role="status"></p>
   </dialog>
   <!-- script -->
 </body>
