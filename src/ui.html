@@ -14,7 +14,7 @@
         <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
       </div>
       <span class="image-heading" id="image-heading" hidden>Image Adjustments</span>
-      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" title="Link color nodes · Hold Shift to toggle while dragging">
+      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" title="Link color nodes · Hold Ctrl or Command to toggle while dragging">
         <!-- mdi:lock-open-variant-outline -->
         <!-- mdi:lock-outline -->
       </button>
@@ -32,6 +32,10 @@
         <button type="button" value="images" aria-pressed="false">Images</button>
       </div>
       <div id="color-view">
+        <label class="protected-toggle" id="protected-toggle" hidden>
+          <input id="edit-protected" type="checkbox" title="Edit linked colors locally on the selected layers">
+          Edit Protected Colors
+        </label>
         <section class="palette" aria-label="Selection colors">
           <div class="wheel-stage">
             <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">

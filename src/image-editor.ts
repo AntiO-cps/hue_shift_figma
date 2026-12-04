@@ -5,7 +5,10 @@ import type { ImageMessage, ImageSource, UIMessage } from './protocol.ts';
 type NumericSetting = Exclude<keyof ImageAdjustments, 'colorize'>;
 type Fields = { label: string; min: number; max: number; step: number; unit: string };
 type Control = { row: HTMLElement; setValue(value: number): void };
-type BuildControl = (id: string, fields: Fields, update: (value: number) => void, reset: () => void) => Control;
+type BuildControl = (
+  id: string, fields: Fields, update: (value: number) => void, reset: () => void, commit: () => void,
+) => Control;
+type PreviewAsset = { bitmap: ImageBitmap; scale: number };
 
 const fields: Record<NumericSetting, Fields> = {
   hue: controls.hue,
@@ -68,6 +71,12 @@ export function mountImageEditor(
   let job = 0;
   let sources: ImageSource[] = [];
   let draft = { ...neutralImage };
+  let committedDraft = { ...neutralImage };
+  const past: ImageAdjustments[] = [];
+  const future: ImageAdjustments[] = [];
+  let assets = new Map<string, Promise<PreviewAsset>>();
+  let previewTimer = 0;
+  let previewRevision = 0;
   let previousHue = 0;
   let previousSaturation = 0;
   let sourcePixels: ImageData | undefined;
@@ -100,13 +109,14 @@ export function mountImageEditor(
         draft[key] = value;
         control.setValue(value);
         updateUI();
-        queuePreview();
+        refreshPreview();
       }, () => {
         draft[key] = draft.colorize && key === 'saturation' ? 25 : 0;
         control.setValue(draft[key]);
         updateUI();
-        queuePreview();
-      });
+        refreshPreview();
+        commitDraft();
+      }, commitDraft);
       control.setValue(draft[key]);
       (key === 'hue' || key === 'saturation' || key === 'value' ? colorFields : toneFields).append(control.row);
     }
@@ -120,6 +130,46 @@ export function mountImageEditor(
       rasterTransform(draft)(sourcePixels.data, outputPixels.data);
       context.putImageData(outputPixels, 0, 0);
     });
+  }
+
+  function stopCanvasPreview(restore = false) {
+    previewRevision++;
+    window.clearTimeout(previewTimer);
+    if (restore) send({ type: 'discard-image-preview', session });
+  }
+
+  function refreshPreview() {
+    queuePreview();
+    stopCanvasPreview();
+    if (!visible || busy || !sources.length) return;
+    if (!imageHasChanges(draft)) {
+      send({ type: 'discard-image-preview', session });
+      return;
+    }
+    const revision = previewRevision;
+    previewTimer = window.setTimeout(() => { void previewOnCanvas(revision); }, 120);
+  }
+
+  function commitDraft() {
+    if (JSON.stringify(draft) === JSON.stringify(committedDraft)) return;
+    past.push(committedDraft);
+    if (past.length > 60) past.shift();
+    future.length = 0;
+    committedDraft = { ...draft };
+  }
+
+  function undoDraft(undo: boolean) {
+    if (busy) return false;
+    commitDraft();
+    const state = (undo ? past : future).pop();
+    if (!state) return false;
+    (undo ? future : past).push(committedDraft);
+    committedDraft = state;
+    draft = { ...state };
+    renderControls();
+    updateUI();
+    refreshPreview();
+    return true;
   }
 
   function ask(data:
@@ -138,6 +188,52 @@ export function mountImageEditor(
     return result?.type === 'image-data' ? result.bytes : null;
   }
 
+  function previewAsset(current: number, hash: string) {
+    const existing = assets.get(hash);
+    if (existing) return existing;
+    const pending = (async () => {
+      const bytes = await imageBytes(current, hash);
+      if (!bytes || session !== current) throw new Error('Image unavailable.');
+      const bitmap = await decode(bytes);
+      const scale = Math.min(1, 600 / Math.max(bitmap.width, bitmap.height));
+      if (scale === 1) return { bitmap, scale };
+      try {
+        const resized = await createImageBitmap(bitmap, {
+          resizeWidth: Math.max(1, Math.round(bitmap.width * scale)),
+          resizeHeight: Math.max(1, Math.round(bitmap.height * scale)),
+          resizeQuality: 'high',
+        });
+        return { bitmap: resized, scale };
+      } finally {
+        bitmap.close();
+      }
+    })();
+    assets.set(hash, pending);
+    return pending;
+  }
+
+  async function previewOnCanvas(revision: number) {
+    const current = session;
+    const edit = { ...draft };
+    const currentJob = ++job;
+    const stillCurrent = () => session === current && previewRevision === revision;
+    let stored = 0;
+    for (const source of sources) {
+      if (!stillCurrent()) return;
+      try {
+        const { bitmap, scale } = await previewAsset(current, source.hash);
+        if (!stillCurrent()) return;
+        const bytes = await exportImage(bitmap, edit, stillCurrent);
+        if (!bytes || !stillCurrent()) return;
+        const result = await ask({ type: 'store-image', session: current, job: currentJob, hash: source.hash, bytes, scale });
+        if (result?.type === 'image-stored' && result.ok) stored++;
+      } catch {
+        // Keep any unpreviewable source unchanged.
+      }
+    }
+    if (stored && stillCurrent()) send({ type: 'preview-images', session: current, job: currentJob });
+  }
+
   async function showPreview() {
     const hash = sourceList.value;
     const current = ++generation;
@@ -147,21 +243,13 @@ export function mountImageEditor(
     status.hidden = false;
     if (!hash || !visible) return;
     try {
-      const bytes = await imageBytes(session, hash);
+      const { bitmap } = await previewAsset(session, hash);
       if (current !== generation) return;
-      if (!bytes) throw new Error('Image unavailable.');
-      const bitmap = await decode(bytes);
-      try {
-        if (current !== generation) return;
-        const scale = Math.min(1, 600 / Math.max(bitmap.width, bitmap.height));
-        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-        sourcePixels = context.getImageData(0, 0, canvas.width, canvas.height);
-        outputPixels = context.createImageData(canvas.width, canvas.height);
-      } finally {
-        bitmap.close();
-      }
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      context.drawImage(bitmap, 0, 0);
+      sourcePixels = context.getImageData(0, 0, canvas.width, canvas.height);
+      outputPixels = context.createImageData(canvas.width, canvas.height);
       canvas.hidden = false;
       status.hidden = true;
       queuePreview();
@@ -174,8 +262,9 @@ export function mountImageEditor(
     draft = { ...neutralImage };
     previousHue = previousSaturation = 0;
     renderControls();
-    queuePreview();
+    refreshPreview();
     updateUI();
+    commitDraft();
   }
 
   colorize.addEventListener('change', () => {
@@ -190,12 +279,14 @@ export function mountImageEditor(
     }
     draft.colorize = colorize.checked;
     renderControls();
-    queuePreview();
+    refreshPreview();
     updateUI();
+    commitDraft();
   });
   sourceList.addEventListener('change', () => { void showPreview(); });
 
   apply.addEventListener('click', async () => {
+    stopCanvasPreview();
     const current = session;
     const edit = { ...draft };
     const images = [...sources];
@@ -247,13 +338,22 @@ export function mountImageEditor(
     hasDraft: () => imageHasChanges(draft),
     isBusy: () => busy,
     resetDraft,
+    undoDraft,
     show(value: boolean) {
       if (visible === value) return;
       visible = value;
-      if (visible) void showPreview();
+      if (visible) {
+        void showPreview();
+        refreshPreview();
+      } else if (imageHasChanges(draft)) {
+        stopCanvasPreview(true);
+      }
     },
     select(next: number, images: ImageSource[]) {
       generation++;
+      stopCanvasPreview();
+      for (const asset of assets.values()) void asset.then(({ bitmap }) => bitmap.close(), () => {});
+      assets = new Map();
       for (const resolve of requests.values()) resolve();
       requests.clear();
       cancelAnimationFrame(frame);
@@ -267,7 +367,12 @@ export function mountImageEditor(
       sourceList.replaceChildren(...images.map((image, index) =>
         new Option(image.name || `Image ${index + 1}`, image.hash)));
       sourceList.hidden = images.length < 2;
-      resetDraft();
+      draft = { ...neutralImage };
+      committedDraft = { ...neutralImage };
+      previousHue = previousSaturation = 0;
+      past.length = future.length = 0;
+      renderControls();
+      updateUI();
       if (visible) void showPreview();
     },
     receive(result: ImageMessage) {

@@ -6,7 +6,7 @@ import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { isAnimatedImage, neutralImage, rasterTransform } from '../src/image-color.ts';
 import { previewColor } from '../src/protocol.ts';
-import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit } from '../src/wheel.ts';
+import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders } from '../src/wheel.ts';
 
 const compiled = await build({
   entryPoints: ['src/main.ts'],
@@ -25,7 +25,7 @@ function shape(id, fills, options = {}) {
 
 const mixed = Symbol('mixed');
 
-function runPlugin(selection, { metadata = new Map(), images = new Map(), nodes = selection } = {}) {
+async function runPlugin(selection, { metadata = new Map(), images = new Map(), nodes = selection, variables = new Map() } = {}) {
   const messages = [];
   const events = new Map();
   const currentPage = { id: 'page', type: 'PAGE', selection };
@@ -53,22 +53,26 @@ function runPlugin(selection, { metadata = new Map(), images = new Map(), nodes 
     },
     getNodeByIdAsync: async id => nodes.find(node => node.id === id),
     viewport: { scrollAndZoomIntoView() {} },
+    variables: {
+      getVariableByIdAsync: async id => variables.get(id) ?? null,
+      setBoundVariableForPaint: ({ boundVariables, ...paint }) => paint,
+    },
   };
   vm.runInNewContext(compiled.outputFiles[0].text, { figma, __html__: '' });
-  ui.onmessage({ type: 'ready' });
+  await ui.onmessage({ type: 'ready' });
 
   return {
     get message() { return messages.at(-1); },
     get undoSteps() { return undoSteps; },
     get selection() { return currentPage.selection; },
     messages,
-    messageFromUI(message) { ui.onmessage(message); },
+    messageFromUI(message) { return ui.onmessage(message); },
     send(type, edit, session) {
-      ui.onmessage({ type, edit, session: session ?? messages.at(-1)?.session });
+      return ui.onmessage({ type, edit, session: session ?? messages.at(-1)?.session });
     },
     select(nodes) {
       currentPage.selection = nodes;
-      events.get('selectionchange')();
+      return events.get('selectionchange')();
     },
   };
 }
@@ -115,7 +119,7 @@ test('the exact color is anchored to the current adjustment settings', () => {
   assert.ok(!sameColor(previewColor(original, '#E41D54', edit({ ...anchor, brightness: 8 }, targets)), color));
 });
 
-test('preview recolors fills, strokes and gradient stops without losing paint metadata', () => {
+test('preview recolors fills, strokes and gradient stops without losing paint metadata', async () => {
   const linkedColor = solid('#101010', { boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'token' } } });
   const hiddenColor = solid('#202020', { visible: false });
   const image = { type: 'IMAGE', imageHash: 'image', scaleMode: 'FILL' };
@@ -131,11 +135,11 @@ test('preview recolors fills, strokes and gradient stops without losing paint me
   const child = shape('child', original, { strokes: [solid('#FF0000')], strokeStyleId: '' });
   const linkedShape = shape('style', [solid('#E040B0')], { fillStyleId: 'style-id' });
   const group = { id: 'group', visible: true, children: [child, linkedShape] };
-  const plugin = runPlugin([group, child]);
+  const plugin = await runPlugin([group, child]);
   assert.deepEqual(plugin.message.swatches.map(({ id, count }) => [id, count]), [['#FF0000', 3]]);
   assert.equal(plugin.message.protectedCount, 3);
 
-  plugin.send('preview', edit({ hue: 120 }));
+  await plugin.send('preview', edit({ hue: 120 }));
   assert.equal(toHex(child.fills[0].color), '#00FF00');
   assert.equal(toHex(child.strokes[0].color), '#00FF00');
   assert.equal(child.fills[0].opacity, 0.5);
@@ -147,76 +151,76 @@ test('preview recolors fills, strokes and gradient stops without losing paint me
   assert.equal(child.fills[4].gradientStops[1], gradient.gradientStops[1]);
   assert.equal(toHex(linkedShape.fills[0].color), '#E040B0');
 
-  plugin.send('preview', edit({ hue: 240 }));
+  await plugin.send('preview', edit({ hue: 240 }));
   assert.equal(toHex(child.fills[0].color), '#0000FF');
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(child.fills, original);
   assert.equal(toHex(child.strokes[0].color), '#FF0000');
-  assert.equal(plugin.undoSteps, 0);
+  assert.equal(plugin.undoSteps, 2);
 });
 
-test('selection changes keep originals available and reject stale UI edits', () => {
+test('selection changes keep originals available and reject stale UI edits', async () => {
   const first = shape('first', [solid('#FF0000')]);
   const second = shape('second', [solid('#12ABDE')]);
-  const plugin = runPlugin([first]);
+  const plugin = await runPlugin([first]);
 
   const firstSession = plugin.message.session;
-  plugin.send('preview', edit({ hue: 120 }));
-  plugin.send('checkpoint', edit({ hue: 120 }));
+  await plugin.send('preview', edit({ hue: 120 }));
+  await plugin.send('checkpoint', edit({ hue: 120 }));
   assert.equal(toHex(first.fills[0].color), '#00FF00');
 
-  plugin.select([second]);
+  await plugin.select([second]);
   assert.equal(plugin.undoSteps, 1);
-  plugin.send('preview', edit({ brightness: 100 }), firstSession);
+  await plugin.send('preview', edit({ brightness: 100 }), firstSession);
   assert.equal(toHex(second.fills[0].color), '#12ABDE');
 
-  plugin.select([first]);
+  await plugin.select([first]);
   assert.equal(plugin.message.hasOriginals, true);
   assert.equal(plugin.message.swatches[0].id, '#00FF00');
-  plugin.send('checkpoint', edit({ hue: 120 }));
+  await plugin.send('checkpoint', edit({ hue: 120 }));
   assert.equal(toHex(first.fills[0].color), '#0000FF');
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
 });
 
-test('undo groups live writes, redo restores the edit, and reset can be undone', () => {
+test('undo groups live writes, redo restores the edit, and reset can be undone', async () => {
   const first = shape('first', [solid('#FF0000')]);
-  const plugin = runPlugin([first]);
-  plugin.send('preview', edit({ hue: 70 }));
-  plugin.send('preview', edit({ hue: 100 }));
-  plugin.send('checkpoint', edit({ hue: 120 }));
+  const plugin = await runPlugin([first]);
+  await plugin.send('preview', edit({ hue: 70 }));
+  await plugin.send('preview', edit({ hue: 100 }));
+  await plugin.send('checkpoint', edit({ hue: 120 }));
   assert.equal(toHex(first.fills[0].color), '#00FF00');
 
-  plugin.send('undo');
+  await plugin.send('undo');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
   assert.equal(plugin.message.type, 'edit');
   assert.equal(plugin.message.hasOriginals, false);
-  plugin.send('redo');
+  await plugin.send('redo');
   assert.equal(toHex(first.fills[0].color), '#00FF00');
   assert.equal(plugin.message.edit.adjustments.hue, 120);
 
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
-  plugin.send('undo');
+  await plugin.send('undo');
   assert.equal(toHex(first.fills[0].color), '#00FF00');
   assert.equal(plugin.message.hasOriginals, true);
-  plugin.send('redo');
+  await plugin.send('redo');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
 });
 
-test('undo remains usable after changing selection and preserves manual changes', () => {
+test('undo remains usable after changing selection and preserves manual changes', async () => {
   const first = shape('first', [solid('#FF0000')]);
   const second = shape('second', [solid('#123456')]);
-  const plugin = runPlugin([first]);
-  plugin.send('checkpoint', edit({ hue: 120 }));
-  plugin.select([second]);
-  plugin.send('undo');
+  const plugin = await runPlugin([first]);
+  await plugin.send('checkpoint', edit({ hue: 120 }));
+  await plugin.select([second]);
+  await plugin.send('undo');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
   assert.equal(toHex(second.fills[0].color), '#123456');
-  plugin.send('redo');
+  await plugin.send('redo');
   assert.equal(toHex(first.fills[0].color), '#00FF00');
   first.fills = [solid('#332211')];
-  plugin.send('undo');
+  await plugin.send('undo');
   assert.equal(toHex(first.fills[0].color), '#332211');
 });
 
@@ -296,12 +300,12 @@ test('black retains hue and saturation so raising its brightness can reveal the 
   assert.equal(toHex(lit), '#40BF40');
 });
 
-test('reset does not replace an external paint change', () => {
+test('reset does not replace an external paint change', async () => {
   const first = shape('first', [solid('#FF0000')]);
-  const plugin = runPlugin([first]);
-  plugin.send('preview', edit({ hue: 120 }));
+  const plugin = await runPlugin([first]);
+  await plugin.send('preview', edit({ hue: 120 }));
   first.fills = [solid('#123456')];
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(toHex(first.fills[0].color), '#123456');
 });
 
@@ -319,15 +323,15 @@ test('mixed text changes only editable runs and skips stale text ranges', async 
     setRangeFills: (start, _end, paints) => { textPaints[start] = paints; },
     getRangeAllFontNames: () => [{ family: 'Inter', style: 'Regular' }],
   });
-  const plugin = runPlugin([text]);
+  const plugin = await runPlugin([text]);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(plugin.message.protectedCount, 1);
   assert.deepEqual(plugin.message.swatches.map(({ id }) => id), ['#FF0000']);
-  plugin.send('preview', edit({ hue: 240 }));
+  await plugin.send('preview', edit({ hue: 240 }));
   assert.equal(toHex(textPaints[0][0].color), '#0000FF');
   assert.equal(toHex(textPaints[1][0].color), '#00FF00');
   text.characters = 'CB';
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(toHex(textPaints[0][0].color), '#0000FF');
 });
 
@@ -348,15 +352,15 @@ test('returning to a recolored text layer restores original runs after Figma mer
     },
     getRangeAllFontNames: () => [{ family: 'Inter', style: 'Regular' }],
   });
-  const plugin = runPlugin([text]);
+  const plugin = await runPlugin([text]);
   await new Promise(resolve => setImmediate(resolve));
-  plugin.send('checkpoint', edit({ saturation: -100 }));
+  await plugin.send('checkpoint', edit({ saturation: -100 }));
   assert.notEqual(text.fills, mixed);
-  plugin.select([]);
-  plugin.select([text]);
+  await plugin.select([]);
+  await plugin.select([text]);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(plugin.message.hasOriginals, true);
-  plugin.send('reset');
+  await plugin.send('reset');
   assert.equal(toHex(paints[0][0].color), '#FF0000');
   assert.equal(toHex(paints[1][0].color), '#0000FF');
 });
@@ -400,28 +404,28 @@ test('staged images write only on Apply and preserve Figma paint metadata and un
   const protectedPicture = shape('c', [image], { fillStyleId: 'linked' });
   const images = new Map([['existing', Uint8Array.of(10, 20)]]);
   const metadata = new Map();
-  const plugin = runPlugin([picture, protectedPicture], { images, metadata, nodes: [picture, elsewhere, protectedPicture] });
+  const plugin = await runPlugin([picture, protectedPicture], { images, metadata, nodes: [picture, elsewhere, protectedPicture] });
   const { session } = plugin.message;
   assert.deepEqual(plugin.message.images, [{ hash: 'existing', name: 'Cropped image', count: 1 }]);
   assert.equal(plugin.message.swatches.length, 0);
-  plugin.messageFromUI({ type: 'load-image', request: 1, session, hash: 'existing' });
+  await plugin.messageFromUI({ type: 'load-image', request: 1, session, hash: 'existing' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(plugin.message.type, 'image-data');
   assert.equal(plugin.message.bytes[0], 10);
-  plugin.messageFromUI({ type: 'store-image', request: 2, job: 1, session, hash: 'existing', bytes: Uint8Array.of(40) });
+  await plugin.messageFromUI({ type: 'store-image', request: 2, job: 1, session, hash: 'existing', bytes: Uint8Array.of(40) });
   assert.equal(plugin.message.ok, true);
   assert.equal(picture.fills[0], image);
 
-  plugin.messageFromUI({ type: 'apply-images', job: 1, session });
+  await plugin.messageFromUI({ type: 'apply-images', job: 1, session });
   assert.equal(picture.fills[0].imageHash, 'new-image-1');
   assert.deepEqual({ ...picture.fills[0], imageHash: 'existing' }, image);
   assert.equal(elsewhere.fills[0], image);
   assert.equal(protectedPicture.fills[0], image);
   assert.deepEqual(plugin.messages.findLast(message => message.type === 'edited-layers').layers,
     [{ id: 'a', name: 'Cropped image' }]);
-  plugin.send('undo');
+  await plugin.send('undo');
   assert.equal(picture.fills[0], image);
-  plugin.send('redo');
+  await plugin.send('redo');
   assert.equal(picture.fills[0].imageHash, 'new-image-1');
   assert.ok(metadata.has('edited-layer/a'));
 });
@@ -433,20 +437,117 @@ test('changing selection cancels staged images and previously edited layers can 
   const images = new Map([['existing', Uint8Array.of(10)]]);
   const metadata = new Map();
   const nodes = [picture, colorLayer];
-  const plugin = runPlugin([picture], { images, metadata, nodes });
+  const plugin = await runPlugin([picture], { images, metadata, nodes });
   const { session } = plugin.message;
-  plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing', bytes: Uint8Array.of(20) });
-  plugin.select([colorLayer]);
-  plugin.messageFromUI({ type: 'apply-images', job: 1, session });
+  await plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing', bytes: Uint8Array.of(20) });
+  await plugin.select([colorLayer]);
+  await plugin.messageFromUI({ type: 'apply-images', job: 1, session });
   assert.equal(picture.fills[0], image);
-  plugin.send('checkpoint', edit({ hue: 120 }));
-  const reopened = runPlugin([picture], { images, metadata, nodes });
-  reopened.messageFromUI({ type: 'edited-layers' });
+  await plugin.send('checkpoint', edit({ hue: 120 }));
+  const reopened = await runPlugin([picture], { images, metadata, nodes });
+  await reopened.messageFromUI({ type: 'edited-layers' });
   assert.deepEqual(reopened.message.layers, [{ id: 'color', name: 'Colored layer' }]);
-  reopened.messageFromUI({ type: 'locate-layer', id: 'color' });
+  await reopened.messageFromUI({ type: 'locate-layer', id: 'color' });
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(reopened.selection[0], colorLayer);
   assert.equal(reopened.message.type, 'layer-located');
+});
+
+test('Shift-constrained movement changes only its dominant color axis', () => {
+  const start = { h: 350, s: 0.7, level: 0.4 };
+  const angular = { h: 15, s: 0.67, level: 0.4 };
+  const radial = { h: 352, s: 0.45, level: 0.4 };
+  const axis = dominantWheelAxis(start, angular, 'saturation');
+  assert.equal(axis, 'hue');
+  assert.deepEqual(moveFromPointer(start, start, angular, 'saturation', axis), { ...start, h: 15 });
+  assert.equal(dominantWheelAxis(start, radial, 'saturation'), 'radius');
+  const moved = moveFromPointer(start, start, radial, 'saturation', 'radius');
+  assert.equal(moved.h, 350);
+  assert.equal(moved.level, 0.4);
+  assert.ok(Math.abs(moved.s - 0.45) < 0.000001);
+});
+
+test('wheel slider colors represent their respective HSB channels', () => {
+  const sliders = wheelSliders({ h: 120, s: 0.5, level: 0.5 });
+  assert.match(sliders.h, /#804040, #808040, #408040/);
+  assert.match(sliders.s, /#808080, #008000/);
+  assert.match(sliders.level, /#000000, #80FF80/);
+});
+
+test('opting into protected colors edits only changed local paints and restores styles and aliases', async () => {
+  const linked = solid('#FF0000', { boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'token' } } });
+  const other = solid('#0000FF', { boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'untouched' } } });
+  const original = [linked, other];
+  const selected = shape('selected', original, { fillStyleId: 'paint-style' });
+  selected.setFillStyleIdAsync = async id => {
+    selected.fillStyleId = id;
+    if (id) selected.fills = original;
+  };
+  const outside = shape('outside', original, { fillStyleId: 'paint-style' });
+  const variables = new Map([['token', { resolveForConsumer: () => ({ value: parseHex('#00FF00') }) }]]);
+  const plugin = await runPlugin([selected], { nodes: [selected, outside], variables });
+  assert.equal(plugin.message.protectedCount, 2);
+  assert.deepEqual(plugin.message.swatches, []);
+  await plugin.messageFromUI({ type: 'set-protected', enabled: true, session: plugin.message.session });
+  assert.equal(plugin.message.editProtected, true);
+  assert.deepEqual(plugin.message.swatches.map(item => item.id), ['#00FF00', '#0000FF']);
+  assert.equal(selected.fillStyleId, 'paint-style');
+  const exact = edit({}, { '#00FF00': { color: parseHex('#FFFF00'), anchor: neutral } });
+  await plugin.send('checkpoint', exact);
+  assert.equal(selected.fillStyleId, '');
+  assert.equal(toHex(selected.fills[0].color), '#FFFF00');
+  assert.equal(selected.fills[0].boundVariables, undefined);
+  assert.equal(selected.fills[1].boundVariables, other.boundVariables);
+  assert.equal(outside.fillStyleId, 'paint-style');
+  await plugin.send('undo');
+  assert.equal(selected.fillStyleId, 'paint-style');
+  assert.equal(selected.fills[0].boundVariables.color.id, 'token');
+  await plugin.send('redo');
+  assert.equal(toHex(selected.fills[0].color), '#FFFF00');
+  await plugin.send('reset');
+  assert.equal(selected.fillStyleId, 'paint-style');
+  assert.equal(selected.fills, original);
+});
+
+test('local gradient edits detach only the changed color stop and reset its variable', async () => {
+  const alias = { type: 'VARIABLE_ALIAS', id: 'gradient-token' };
+  const gradient = {
+    type: 'GRADIENT_LINEAR',
+    gradientTransform: [[1, 0, 0], [0, 1, 0]],
+    gradientStops: [
+      { position: 0, color: { ...parseHex('#FF0000'), a: 0.5 }, boundVariables: { color: alias } },
+      { position: 1, color: { ...parseHex('#00FF00'), a: 1 }, boundVariables: { color: { ...alias, id: 'next' } } },
+    ],
+  };
+  const node = shape('gradient', [gradient]);
+  const plugin = await runPlugin([node]);
+  await plugin.messageFromUI({ type: 'set-protected', enabled: true, session: plugin.message.session });
+  await plugin.send('checkpoint', edit({}, { '#FF0000': { color: parseHex('#123456'), anchor: neutral } }));
+  assert.equal(toHex(node.fills[0].gradientStops[0].color), '#123456');
+  assert.equal(node.fills[0].gradientStops[0].color.a, 0.5);
+  assert.equal(node.fills[0].gradientStops[0].boundVariables, undefined);
+  assert.equal(node.fills[0].gradientStops[1].boundVariables.color.id, 'next');
+  await plugin.send('reset');
+  assert.equal(node.fills[0].gradientStops[0].boundVariables.color.id, 'gradient-token');
+});
+
+test('live image drafts revert on selection change, with tiled scale preserved', async () => {
+  const image = { type: 'IMAGE', imageHash: 'existing', scaleMode: 'TILE', scalingFactor: 0.25 };
+  const picture = shape('picture', [image]);
+  const other = shape('other', [solid('#FFFFFF')]);
+  const images = new Map([['existing', Uint8Array.of(10)]]);
+  const metadata = new Map();
+  const plugin = await runPlugin([picture], { images, nodes: [picture, other], metadata });
+  const { session } = plugin.message;
+  await plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing',
+    bytes: Uint8Array.of(20), scale: 0.5 });
+  await plugin.messageFromUI({ type: 'preview-images', session, job: 1 });
+  assert.equal(picture.fills[0].imageHash, 'new-image-1');
+  assert.equal(picture.fills[0].scalingFactor, 0.5);
+  assert.equal(metadata.size, 0);
+  await plugin.select([other]);
+  assert.equal(picture.fills[0], image);
+  assert.equal(plugin.undoSteps, 0);
 });
 
 test('manifest uses local outputs and forbids network access', async () => {

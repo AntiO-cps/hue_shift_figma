@@ -19,15 +19,17 @@ export type UIMessage =
   | { type: 'edited-layers' }
   | { type: 'locate-layer'; id: string }
   | { type: 'load-image'; session: number; request: number; hash: string }
-  | { type: 'store-image'; session: number; job: number; request: number; hash: string; bytes: Uint8Array }
-  | { type: 'apply-images'; session: number; job: number }
+  | { type: 'store-image'; session: number; job: number; request: number; hash: string; bytes: Uint8Array; scale?: number }
+  | { type: 'apply-images' | 'preview-images'; session: number; job: number }
+  | { type: 'discard-image-preview'; session: number }
+  | { type: 'set-protected'; session: number; enabled: boolean }
   | { type: 'preview' | 'checkpoint'; session: number; edit: Edit }
   | { type: 'reset'; session: number }
   | { type: 'undo' | 'redo'; session: number };
 
 export type PluginMessage =
   | ImageMessage
-  | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; hasOriginals: boolean }
+  | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean }
   | { type: 'edited-layers'; session: number; layers: EditedLayer[] }
   | { type: 'layer-unavailable' | 'layer-located'; id: string }
   | { type: 'edit'; session: number; edit?: Edit; hasOriginals: boolean }

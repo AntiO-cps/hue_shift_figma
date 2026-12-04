@@ -4,7 +4,7 @@ import {
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
 import { type Edit, type EditedLayer, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
-import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, type WheelMode } from './wheel.ts';
+import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders, type WheelAxis, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
@@ -22,6 +22,8 @@ const layerDialog = element<HTMLDialogElement>('layers-dialog');
 const layerList = element('layers-list');
 const layerMessage = element('layers-message');
 const colorView = element('color-view');
+const protectedToggle = element('protected-toggle');
+const editProtected = element<HTMLInputElement>('edit-protected');
 const imageView = element('image-editor');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
 const lock = element<HTMLButtonElement>('lock');
@@ -41,7 +43,7 @@ const selector = element<HTMLSelectElement>('format');
 
 const paintUI = new Map<string, { marker: HTMLButtonElement; swatch: HTMLButtonElement }>();
 type Tone = Extract<Adjustment, 'brightness' | 'contrast' | 'exposure'>;
-type Control = { row: HTMLElement; setValue(value: number): void };
+type Control = { row: HTMLElement; setValue(value: number): void; paint(gradient: string, color: string): void };
 const wheelFields = new Map<keyof HueColor, Control>();
 const toneFields = new Map<Tone, Control>();
 const wheelControls = {
@@ -61,6 +63,7 @@ let hasOriginals = false;
 let mode: WheelMode = 'saturation';
 let locked = true;
 let shiftHeld = false;
+let bindingModifier = false;
 let sliderCheckpoint = 0;
 let pendingSlider = '';
 let validDraft = true;
@@ -89,6 +92,10 @@ let drag: {
   offsetY: number;
   started: boolean;
   movement: Movement;
+  pointerAnchor: HueColor;
+  pointerPosition: HueColor;
+  axis?: WheelAxis;
+  singleAxis: boolean;
 } | undefined;
 
 function send(message: UIMessage) {
@@ -191,9 +198,12 @@ function render() {
   element<HTMLFieldSetElement>('tone-controls').disabled = !available;
   refreshReset();
 
+  const tracks = activePosition && wheelSliders(activePosition);
+  const thumb = activePosition ? toHex(toRgb(activePosition, 'HSB')) : '';
   for (const [key, field] of wheelFields) {
     const value = activePosition?.[key] ?? 0;
     field.setValue(key === 'h' ? value : value * 100);
+    field.paint(tracks?.[key] ?? '', thumb);
   }
   for (const [key, field] of toneFields) field.setValue(adjustments[key]);
 }
@@ -281,7 +291,7 @@ for (const button of modes) {
 
 function showLock() {
   const wheelSliderFocused = document.activeElement?.matches('#color-controls input[type="range"]');
-  const linked = drag?.movement.linked ?? (locked || shiftHeld && wheelSliderFocused);
+  const linked = drag?.movement.linked ?? (locked !== Boolean(bindingModifier && wheelSliderFocused));
   lock.setAttribute('aria-pressed', String(Boolean(linked)));
 }
 
@@ -302,11 +312,13 @@ function beginMovement(linked = locked, movementMode = mode): Movement {
   };
 }
 
-function setDragLink(shiftHeld: boolean) {
-  const linked = locked !== shiftHeld;
-  if (!drag || drag.movement.linked === linked) return;
-  // The modifier applies to movement from the current pointer position.
+function updateDragModifiers() {
+  const linked = locked !== bindingModifier;
+  if (!drag || drag.movement.linked === linked && drag.singleAxis === shiftHeld) return;
   drag.movement = beginMovement(linked, drag.movement.mode);
+  drag.pointerAnchor = drag.pointerPosition;
+  if (drag.singleAxis !== shiftHeld) drag.axis = undefined;
+  drag.singleAxis = shiftHeld;
   showLock();
 }
 
@@ -342,7 +354,11 @@ function positionColor(event: PointerEvent) {
     x: (event.clientX - box.left - drag.offsetX) / box.width,
     y: (event.clientY - box.top - drag.offsetY) / box.height,
   };
-  move(unproject(point, from, drag.movement.mode), drag.movement);
+  const mode = drag.movement.mode;
+  const pointer = unproject(point, drag.pointerPosition, mode);
+  drag.pointerPosition = pointer;
+  if (drag.singleAxis && !drag.axis) drag.axis = dominantWheelAxis(drag.pointerAnchor, pointer, mode);
+  move(moveFromPointer(from, drag.pointerAnchor, pointer, mode, drag.axis), drag.movement);
 }
 
 wheel.addEventListener('pointerdown', event => {
@@ -351,7 +367,7 @@ wheel.addEventListener('pointerdown', event => {
   if (pendingSlider) checkpoint();
   stopWheelMotion();
   if (marker?.dataset.id) activate(marker.dataset.id);
-  const movement = beginMovement(locked !== event.shiftKey);
+  const movement = beginMovement(locked !== (event.ctrlKey || event.metaKey));
   const from = movement.positions.get(active);
   if (!from) return;
 
@@ -365,6 +381,9 @@ wheel.addEventListener('pointerdown', event => {
     offsetY: marker ? event.clientY - box.top - point.y * box.height : 0,
     started: !marker,
     movement,
+    pointerAnchor: from,
+    pointerPosition: from,
+    singleAxis: event.shiftKey,
   };
   showLock();
   if (!marker) {
@@ -375,7 +394,6 @@ wheel.addEventListener('pointerdown', event => {
 
 window.addEventListener('pointermove', event => {
   if (!drag || drag.pointer !== event.pointerId) return;
-  setDragLink(event.shiftKey);
   if (!drag.started) {
     if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
     drag.started = true;
@@ -399,15 +417,17 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const
 }
 for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) {
   window.addEventListener(type, event => {
-    if (shiftHeld === event.shiftKey) return;
+    const binding = event.ctrlKey || event.metaKey;
+    if (shiftHeld === event.shiftKey && bindingModifier === binding) return;
     shiftHeld = event.shiftKey;
-    setDragLink(shiftHeld);
+    bindingModifier = binding;
+    updateDragModifiers();
     showLock();
   }, { capture: true });
 }
 window.addEventListener('blur', () => {
   finishDrag();
-  shiftHeld = false;
+  shiftHeld = bindingModifier = false;
   showLock();
 });
 
@@ -438,7 +458,7 @@ function fillPalette() {
         if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
         event.preventDefault();
         activate(id);
-        const movement = beginMovement();
+        const movement = beginMovement(locked !== (event.ctrlKey || event.metaKey));
         const position = movement.positions.get(id)!;
         const step = event.shiftKey ? 10 : 1;
         const delta = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? step : -step;
@@ -511,7 +531,7 @@ function makeControl(
     pointerEdit = false;
     showLock();
   });
-  range.addEventListener('input', () => update(range.valueAsNumber, shiftHeld));
+  range.addEventListener('input', () => update(range.valueAsNumber, bindingModifier));
   range.addEventListener('change', () => {
     end();
     if (!recordChanges) return;
@@ -527,7 +547,7 @@ function makeControl(
   range.addEventListener('dblclick', event => {
     event.preventDefault();
     end();
-    reset(event.shiftKey);
+    reset(event.ctrlKey || event.metaKey);
     if (recordChanges) checkpoint();
   });
   input.addEventListener('input', () => {
@@ -544,6 +564,10 @@ function makeControl(
 
   return {
     row,
+    paint(gradient, color) {
+      range.style.setProperty('--wheel-track', gradient);
+      range.style.setProperty('--wheel-thumb', color);
+    },
     setValue(value) {
       const { min, max } = config;
       const baseline = -min / (max - min) * 100;
@@ -565,7 +589,7 @@ for (const key of ['h', 's', 'level'] as const) {
   const config = wheelControls[key];
   const movementMode = key === 'level' ? 'brightness' : 'saturation';
   const control = makeControl(`wheel-${key}`, config, (value, extend) => {
-    const linked = locked || extend;
+    const linked = locked !== extend;
     if (adjustment?.id !== active || adjustment.session !== session || adjustment.movement.linked !== linked) {
       adjustment = { id: active, session, movement: beginMovement(linked, movementMode) };
     }
@@ -573,7 +597,7 @@ for (const key of ['h', 's', 'level'] as const) {
     const position = movement.positions.get(active);
     if (position) move({ ...position, [key]: key === 'h' ? value : value / 100 }, movement);
   }, extend => {
-    const movement = beginMovement(locked || extend, movementMode);
+    const movement = beginMovement(locked !== extend, movementMode);
     const original = new Map(swatches.map(swatch => [swatch.id, fromRgb(swatch.color, 'HSB')]));
     updateMovement(movement, (id, from) => ({ ...from, [key]: original.get(id)![key] }));
   }, () => {
@@ -596,13 +620,18 @@ for (const key of ['brightness', 'contrast', 'exposure'] as const) {
 element('adjustments').addEventListener('submit', event => event.preventDefault());
 
 const imageEditor = mountImageEditor(imageView, send,
-  (id, fields, update, reset) => makeControl(id, fields, update, reset, undefined, false), refreshReset);
+  (id, fields, update, reset, commit) => makeControl(id, fields, update, reset, commit, false), refreshReset);
 
 viewSwitch.addEventListener('click', event => {
   const target = (event.target as HTMLElement).closest<HTMLButtonElement>('button');
   if (!target || imageEditor.isBusy()) return;
   if (pendingSlider) checkpoint();
   showView(target.value as typeof view);
+});
+editProtected.addEventListener('change', () => {
+  if (pendingSlider) checkpoint();
+  editProtected.disabled = true;
+  send({ type: 'set-protected', session, enabled: editProtected.checked });
 });
 element('edited-layers').addEventListener('click', () => {
   if (!layerDialog.open) layerDialog.showModal();
@@ -743,14 +772,17 @@ resetButton.addEventListener('click', () => {
 window.addEventListener('keydown', event => {
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
-  if (editor.open || layerDialog.open || focused instanceof HTMLInputElement && focused.type !== 'range') return;
+  if (editor.open || layerDialog.open) return;
   const key = event.key.toLowerCase();
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
   event.stopPropagation();
+  if (focused instanceof HTMLInputElement && focused.type === 'number') focused.blur();
+  const redo = key === 'y' || event.shiftKey;
+  if (view === 'images' && imageEditor.undoDraft(!redo)) return;
   if (drag) finishDrag();
   else if (frame || sliderCheckpoint) checkpoint();
-  send({ type: key === 'y' || event.shiftKey ? 'redo' : 'undo', session });
+  send({ type: redo ? 'redo' : 'undo', session });
 }, { capture: true });
 
 window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: PluginMessage }>) => {
@@ -800,8 +832,10 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   showView(images.length && (!swatches.length || view === 'images') ? 'images' : 'colors');
   active = swatches[0]?.id ?? '';
   empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
-  notice.textContent = `Protected colors skipped: ${message.protectedCount}`;
-  notice.hidden = !swatches.length || message.protectedCount === 0;
+  protectedToggle.hidden = message.protectedCount === 0;
+  editProtected.checked = message.editProtected;
+  editProtected.disabled = false;
+  notice.hidden = true;
   fillPalette();
   render();
 });

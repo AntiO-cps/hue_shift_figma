@@ -63,3 +63,38 @@ export function moveLinked(
     level: mode === 'brightness' ? clamp(follower.level + destination.level - source.level) : follower.level,
   };
 }
+
+export type WheelAxis = 'hue' | 'radius';
+
+function hueDifference(from: number, to: number): number {
+  return wrapHue(to - from + 180) - 180;
+}
+
+export function dominantWheelAxis(anchor: HueColor, pointer: HueColor, mode: WheelMode): WheelAxis {
+  const from = mode === 'saturation' ? anchor.s : anchor.level;
+  const to = mode === 'saturation' ? pointer.s : pointer.level;
+  const angularDistance = Math.abs(hueDifference(anchor.h, pointer.h)) * Math.PI / 180 * (from + to) / 2;
+  return angularDistance > Math.abs(to - from) ? 'hue' : 'radius';
+}
+
+export function moveFromPointer(
+  position: HueColor, anchor: HueColor, pointer: HueColor, mode: WheelMode, axis?: WheelAxis,
+): HueColor {
+  const delta = hueDifference(anchor.h, pointer.h);
+  const h = axis === 'radius' || !delta ? position.h : wrapHue(position.h + delta);
+  const moved = { ...position, h };
+  if (axis === 'hue') return moved;
+  if (mode === 'saturation') moved.s = clamp(position.s + pointer.s - anchor.s);
+  else moved.level = clamp(position.level + pointer.level - anchor.level);
+  return moved;
+}
+
+export function wheelSliders(position: HueColor): Record<keyof HueColor, string> {
+  const color = (value: HueColor) => toHex(toRgb(value, 'HSB'));
+  const gradient = (stops: HueColor[]) => `linear-gradient(90deg, ${stops.map(color).join(', ')})`;
+  return {
+    h: gradient([0, 60, 120, 180, 240, 300, 360].map(h => ({ ...position, h }))),
+    s: gradient([{ ...position, s: 0 }, { ...position, s: 1 }]),
+    level: gradient([{ ...position, level: 0 }, { ...position, level: 1 }]),
+  };
+}

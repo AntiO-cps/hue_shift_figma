@@ -328,6 +328,13 @@ legend {
   background: linear-gradient(#ecad75, #c17a3d);
 }
 .control input[type="range"]:disabled { cursor: default; }
+#color-controls input[type="range"]::-webkit-slider-runnable-track {
+  background: var(--wheel-track, #171c25);
+}
+#color-controls input[type="range"]::-webkit-slider-thumb {
+  background: var(--wheel-thumb, #647085);
+  border-color: #e3e9f4;
+}
 fieldset:disabled .control { opacity: .57; }
 
 .readout {
@@ -527,3 +534,13 @@ dialog::backdrop { background: #10131b78; }
   white-space: nowrap;
 }
 #layers-list button:hover { border-color: #687589; color: var(--accent); }
+
+.protected-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  margin-bottom: 8px;
+  font-weight: 650;
+}
+.protected-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }
