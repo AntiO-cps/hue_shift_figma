@@ -9,6 +9,14 @@ type BuildControl = (
   id: string, fields: Fields, update: (value: number) => void, reset: () => void, commit: () => void,
 ) => Control;
 type PreviewAsset = { bitmap: ImageBitmap; scale: number };
+type SavedDraft = {
+  edit: ImageAdjustments;
+  past: ImageAdjustments[];
+  future: ImageAdjustments[];
+  previousHue: number;
+  previousSaturation: number;
+  source: string;
+};
 
 const fields: Record<NumericSetting, Fields> = {
   hue: controls.hue,
@@ -65,6 +73,7 @@ export function mountImageEditor(
   const toneFields = panel.querySelector<HTMLFieldSetElement>('#image-tone-controls')!;
   const context = canvas.getContext('2d', { willReadFrequently: true })!;
   const requests = new Map<number, (response?: ImageMessage) => void>();
+  const savedDrafts = new Map<string, SavedDraft>();
 
   let session = 0;
   let request = 0;
@@ -87,6 +96,24 @@ export function mountImageEditor(
   let omitted = 0;
   let visible = false;
   let retainMessage = false;
+  let draftChanged = false;
+
+  function saveDraft() {
+    commitDraft();
+    if (!draftChanged) return;
+    const saved = {
+      edit: { ...draft }, past: [...past], future: [...future], previousHue, previousSaturation, source: sourceList.value,
+    };
+    for (const source of sources) {
+      for (const id of source.paintIds) savedDrafts.set(id, saved);
+    }
+  }
+
+  function findDraft(images: ImageSource[]) {
+    const ids = images.flatMap(image => image.paintIds);
+    const saved = savedDrafts.get(ids[0]);
+    return saved && ids.every(id => savedDrafts.get(id) === saved) ? saved : undefined;
+  }
 
   function updateUI() {
     colorize.checked = draft.colorize;
@@ -156,6 +183,7 @@ export function mountImageEditor(
     if (past.length > 60) past.shift();
     future.length = 0;
     committedDraft = { ...draft };
+    draftChanged = true;
   }
 
   function undoDraft(undo: boolean) {
@@ -166,6 +194,7 @@ export function mountImageEditor(
     (undo ? future : past).push(committedDraft);
     committedDraft = state;
     draft = { ...state };
+    draftChanged = true;
     renderControls();
     updateUI();
     refreshPreview();
@@ -283,7 +312,10 @@ export function mountImageEditor(
     updateUI();
     commitDraft();
   });
-  sourceList.addEventListener('change', () => { void showPreview(); });
+  sourceList.addEventListener('change', () => {
+    if (past.length || future.length || imageHasChanges(draft)) draftChanged = true;
+    void showPreview();
+  });
 
   apply.addEventListener('click', async () => {
     stopCanvasPreview();
@@ -350,6 +382,8 @@ export function mountImageEditor(
       }
     },
     select(next: number, images: ImageSource[]) {
+      saveDraft();
+      const saved = findDraft(images);
       generation++;
       stopCanvasPreview();
       for (const asset of assets.values()) void asset.then(({ bitmap }) => bitmap.close(), () => {});
@@ -367,13 +401,23 @@ export function mountImageEditor(
       sourceList.replaceChildren(...images.map((image, index) =>
         new Option(image.name || `Image ${index + 1}`, image.hash)));
       sourceList.hidden = images.length < 2;
-      draft = { ...neutralImage };
-      committedDraft = { ...neutralImage };
-      previousHue = previousSaturation = 0;
+      if (saved && images.some(image => image.hash === saved.source)) sourceList.value = saved.source;
+      committedDraft = saved?.edit ?? { ...neutralImage };
+      draft = { ...committedDraft };
+      previousHue = saved?.previousHue ?? 0;
+      previousSaturation = saved?.previousSaturation ?? 0;
       past.length = future.length = 0;
+      if (saved) {
+        past.push(...saved.past);
+        future.push(...saved.future);
+      }
+      draftChanged = false;
       renderControls();
       updateUI();
-      if (visible) void showPreview();
+      if (visible) {
+        void showPreview();
+        refreshPreview();
+      }
     },
     receive(result: ImageMessage) {
       if (result.session !== session) return;
@@ -384,6 +428,14 @@ export function mountImageEditor(
       }
       busy = false;
       retainMessage = Boolean(result.updated);
+      if (result.updated) {
+        for (const source of sources) {
+          for (const id of source.paintIds) savedDrafts.delete(id);
+        }
+        draft = committedDraft = { ...neutralImage };
+        past.length = future.length = 0;
+        draftChanged = false;
+      }
       const skipped = result.skipped + omitted;
       message.textContent = result.updated
         ? `Applied to ${result.updated} ${result.updated === 1 ? 'layer' : 'layers'}.${skipped ? ' Some images were skipped.' : ''}`

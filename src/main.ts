@@ -19,10 +19,23 @@ type Slot = Access & {
   resolved: PaintList;
   expected: string;
   unavailable: boolean;
+  hasColor: boolean;
 };
 type CachedPaint = Pick<Slot, 'original' | 'expected' | 'read' | 'span'>;
+type ColorState = {
+  edit?: Edit;
+  protectedColors: boolean;
+  paints: Map<string, Pick<Slot, 'original' | 'resolved' | 'expected' | 'read'>>;
+};
 type PaintChange = { slot: Slot; before: PaintState; after: PaintState; original: PaintState };
-type Step = { session: number; before?: Edit; after?: Edit; changes: PaintChange[] };
+type Step = {
+  color?: { before: Map<string, { state?: ColorState; expected: string }>; after: ColorState };
+  changes: PaintChange[];
+};
+
+function paintKey(nodeId: string, part: string) {
+  return JSON.stringify([nodeId, part]);
+}
 
 function snapshot(paints: PaintList | typeof figma.mixed, style: string | typeof figma.mixed): PaintState | null {
   return paints === figma.mixed || style === figma.mixed ? null : { paints, style };
@@ -37,6 +50,7 @@ let currentEdit: Edit | undefined;
 
 const slots: Slot[] = [];
 const originals = new Map<string, Map<string, CachedPaint>>();
+const savedColors = new Map<string, ColorState>();
 let page: PageNode | undefined;
 let selected: readonly SceneNode[] = [];
 let session = 0;
@@ -183,6 +197,26 @@ function selectionHasOriginals() {
   return slots.some(slot => originals.get(slot.nodeId)?.has(slot.part));
 }
 
+function restoreColorState() {
+  const colorSlots = slots.filter(slot => slot.hasColor);
+  let state: ColorState | undefined;
+  for (const slot of colorSlots) {
+    const key = paintKey(slot.nodeId, slot.part);
+    const saved = savedColors.get(key);
+    if (!saved || saved.protectedColors !== editProtected || (state && state !== saved)) return;
+    if (saved.paints.get(key)?.expected !== slot.expected) return;
+    state = saved;
+  }
+  if (!state) return;
+
+  for (const slot of colorSlots) {
+    const paint = state.paints.get(paintKey(slot.nodeId, slot.part))!;
+    slot.original = paint.original;
+    slot.resolved = paint.resolved;
+  }
+  initialEdit = currentEdit = state.edit;
+}
+
 async function readSelection() {
   restoreImageDraft();
   checkpoint();
@@ -210,30 +244,33 @@ async function readSelection() {
       if (current !== session || !sameSelection()) return;
       let hasColor = false;
       const linked = Boolean(original.style);
+      const expected = JSON.stringify(original);
+      const key = paintKey(node.id, part);
+      const cached = savedColors.get(key)?.paints.get(key);
+      const protectedPaint = cached?.expected === expected ? cached.original : original;
+      mapPaintColors(protectedPaint.paints, (color, alias) => {
+        if (protectedPaint.style || alias) protectedCount++;
+        return color;
+      });
       mapPaintColors(resolved, (color, alias) => {
-        if (linked || alias) protectedCount++;
-        if (editProtected || !(linked || alias)) {
-          const id = swatchId(color);
-          const swatch = swatches.get(id);
-          if (swatch) swatch.count++;
-          else swatches.set(id, { id, color: { r: color.r, g: color.g, b: color.b }, count: 1 });
-          hasColor = true;
-        }
+        if (editProtected || !(linked || alias)) hasColor = true;
         return color;
       });
 
       let hasImage = false;
-      for (const paint of original.paints) {
+      for (const [index, paint] of original.paints.entries()) {
         if (paint.type !== 'IMAGE' || !paint.imageHash || paint.visible === false || linked) continue;
-        const source = images.get(paint.imageHash);
-        if (source) source.count++;
-        else images.set(paint.imageHash, { hash: paint.imageHash, name: node.name, count: 1 });
+        const id = JSON.stringify([node.id, part, index, paint.imageHash]);
+        const source = images.get(paint.imageHash) ?? { hash: paint.imageHash, name: node.name, count: 0, paintIds: [] };
+        source.count++;
+        source.paintIds.push(id);
+        images.set(paint.imageHash, source);
         hasImage = true;
       }
       if (!hasColor && !hasImage) return;
       slots.push({
         ...access, nodeId: node.id, layerName: node.name || 'Layer', part, span, original, resolved,
-        expected: JSON.stringify(original), unavailable: false,
+        expected, unavailable: false, hasColor,
       });
     }
 
@@ -319,9 +356,21 @@ async function readSelection() {
 
   if (pending.length) await Promise.all(pending);
   if (current !== session || !sameSelection()) return;
+  restoreColorState();
+  for (const slot of slots) {
+    if (!slot.hasColor) continue;
+    mapPaintColors(slot.resolved, (color, alias) => {
+      if (!editProtected && (slot.original.style || alias)) return color;
+      const id = swatchId(color);
+      const swatch = swatches.get(id);
+      if (swatch) swatch.count++;
+      else swatches.set(id, { id, color: { r: color.r, g: color.g, b: color.b }, count: 1 });
+      return color;
+    });
+  }
   post({
     type: 'selection', session, swatches: [...swatches.values()], images: [...images.values()], protectedCount, editProtected,
-    hasOriginals: selectionHasOriginals(),
+    hasOriginals: selectionHasOriginals(), edit: currentEdit,
   });
 }
 
@@ -492,7 +541,28 @@ function checkpoint() {
   const changes = [...pendingChanges.values()].filter(change =>
     JSON.stringify(change.before) !== JSON.stringify(change.after));
   if (changes.length || edited) {
-    past.push({ session, before: initialEdit, after: currentEdit, changes });
+    let color: Step['color'];
+    if (edited) {
+      const before: NonNullable<Step['color']>['before'] = new Map();
+      const paints: ColorState['paints'] = new Map();
+      for (const slot of slots) {
+        if (!slot.hasColor || slot.unavailable) continue;
+        const { original, resolved, expected, read } = slot;
+        const key = paintKey(slot.nodeId, slot.part);
+        const prior = savedColors.get(key);
+        const change = pendingChanges.get(slot);
+        const previousPaint = change ? JSON.stringify(change.before) : expected;
+        before.set(key, {
+          state: prior?.paints.get(key)?.expected === previousPaint ? prior : undefined,
+          expected: previousPaint,
+        });
+        paints.set(key, { original, resolved, expected, read });
+      }
+      const after = { edit: currentEdit, protectedColors: editProtected, paints };
+      color = { before, after };
+      for (const key of paints.keys()) savedColors.set(key, after);
+    }
+    past.push({ color, changes });
     recordEditedLayers(changes);
     if (changes.length) figma.commitUndo();
     if (past.length > 60) past.shift();
@@ -500,6 +570,21 @@ function checkpoint() {
   }
   pendingChanges.clear();
   initialEdit = currentEdit;
+}
+
+function restoreColorHistory(color: NonNullable<Step['color']>, undo: boolean) {
+  let restored = false;
+  for (const [key, paint] of color.after.paints) {
+    const prior = color.before.get(key);
+    const previous = undo ? color.after : prior?.state;
+    const next = undo ? prior?.state : color.after;
+    const expected = undo ? prior?.expected : paint.expected;
+    if (savedColors.get(key) !== previous || JSON.stringify(paint.read()) !== expected) continue;
+    if (next) savedColors.set(key, next);
+    else savedColors.delete(key);
+    restored = true;
+  }
+  return restored;
 }
 
 async function restoreHistory(undo: boolean) {
@@ -525,17 +610,13 @@ async function restoreHistory(undo: boolean) {
       }
     }
     skipped += step.changes.length - applied.length;
-    if (!applied.length && (step.changes.length || step.session !== session)) continue;
+    const restored = step.color && restoreColorHistory(step.color, undo);
+    if (!applied.length && !restored) continue;
 
     if (applied.length) figma.commitUndo();
     destination.push({ ...step, changes: applied });
-    if (!skipped && step.session === session) {
-      initialEdit = currentEdit = undo ? step.before : step.after;
-      post({ type: 'edit', session, edit: currentEdit, hasOriginals: selectionHasOriginals() });
-    } else {
-      await readSelection();
-      warnSkipped(skipped);
-    }
+    await readSelection();
+    warnSkipped(skipped);
     return;
   }
 
@@ -577,6 +658,8 @@ figma.ui.onmessage = (message: UIMessage) => {
 
     switch (message.type) {
       case 'set-protected':
+        restoreImageDraft();
+        checkpoint();
         editProtected = message.enabled;
         await readSelection();
         break;

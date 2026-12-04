@@ -23,12 +23,12 @@ npm run build
 - Double-click any slider to reset its value. Wheel Color restores the channel captured when the selection was loaded. Tone returns to zero. Hue accepts 0–360° and preserves a value of 360° in the interface.
 - Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Click the swatch next to the Edit Color inputs to open the system color picker. Picking a color or typing a valid value updates the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
-- Use the reset icon to restore the selected colors to their original values from this plugin run. The cache survives selection changes until you close the plugin.
+- Reselect a layer to resume its wheel and tone adjustments during the current plugin run. Use the reset icon to restore the original paints.
 
 ### Images and edited layers
 
 - A selection with image fills shows the image editor. When the selection also contains editable colors, use **Colors** or **Images** to switch views.
-- Adjust HSB, Brightness, Contrast and Exposure with live preview on the Figma canvas. Turn on **Colorize** to apply one hue to the image while retaining its tonal variation. Click **Apply** to confirm a full-resolution transform. Switching away from an unconfirmed image draft restores the original fills. Use undo and redo while editing an image to step through the draft. The preview uses the source image. Figma retains the fill’s crop, opacity, blend mode and existing filters.
+- Adjust HSB, Brightness, Contrast and Exposure with live preview on the Figma canvas. Turn on **Colorize** to apply one hue while retaining the image’s tonal variation. Click **Apply** to confirm a full-resolution transform. Deselecting a layer restores the image fills from before the draft. Reselect it during the same plugin run to resume the draft, live preview, and draft history. Figma retains the fill’s crop, opacity, blend mode and existing filters.
 - Each Apply is one undo step. The reset icon clears a draft or restores the selected paints to the values before this plugin run. Animated sources and linked styles are skipped.
 - Open **Edited layers** in the toolbar and select a layer to locate it on the canvas. The document retains the list across selection changes and plugin sessions.
 

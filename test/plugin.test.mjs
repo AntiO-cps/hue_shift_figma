@@ -70,9 +70,10 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
     send(type, edit, session) {
       return ui.onmessage({ type, edit, session: session ?? messages.at(-1)?.session });
     },
-    select(nodes) {
+    async select(nodes) {
       currentPage.selection = nodes;
-      return events.get('selectionchange')();
+      events.get('selectionchange')();
+      await new Promise(resolve => setImmediate(resolve));
     },
   };
 }
@@ -176,8 +177,11 @@ test('selection changes keep originals available and reject stale UI edits', asy
 
   await plugin.select([first]);
   assert.equal(plugin.message.hasOriginals, true);
-  assert.equal(plugin.message.swatches[0].id, '#00FF00');
-  await plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(plugin.message.swatches[0].id, '#FF0000');
+  assert.equal(plugin.message.edit.adjustments.hue, 120);
+  await plugin.send('checkpoint', plugin.message.edit);
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+  await plugin.send('checkpoint', edit({ hue: 240 }));
   assert.equal(toHex(first.fills[0].color), '#0000FF');
   await plugin.send('reset');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
@@ -193,7 +197,7 @@ test('undo groups live writes, redo restores the edit, and reset can be undone',
 
   await plugin.send('undo');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
-  assert.equal(plugin.message.type, 'edit');
+  assert.equal(plugin.message.type, 'selection');
   assert.equal(plugin.message.hasOriginals, false);
   await plugin.send('redo');
   assert.equal(toHex(first.fills[0].color), '#00FF00');
@@ -206,6 +210,62 @@ test('undo groups live writes, redo restores the edit, and reset can be undone',
   assert.equal(plugin.message.hasOriginals, true);
   await plugin.send('redo');
   assert.equal(toHex(first.fills[0].color), '#FF0000');
+});
+
+test('locating a single edited layer restores its grouped edit and independent history', async () => {
+  const first = shape('first', [solid('#FF0000')], { name: 'First' });
+  const second = shape('second', [solid('#FF0000')], { name: 'Second' });
+  const plugin = await runPlugin([first, second]);
+  const firstEdit = edit({ contrast: 20 }, {
+    '#FF0000': { color: parseHex('#0055FF'), anchor: neutral, position: { h: 220, s: 1, level: 1 } },
+  });
+  await plugin.send('preview', firstEdit);
+  const sharedColor = toHex(first.fills[0].color);
+  assert.notEqual(sharedColor, '#FF0000');
+  await plugin.select([]);
+  await plugin.messageFromUI({ type: 'locate-layer', id: first.id });
+  assert.equal(plugin.selection.length, 1);
+  assert.equal(plugin.selection[0], first);
+  await plugin.select(plugin.selection);
+  assert.deepEqual(plugin.message.edit, firstEdit);
+  assert.equal(plugin.message.swatches[0].id, '#FF0000');
+  await plugin.send('checkpoint', { ...firstEdit, adjustments: { ...firstEdit.adjustments, exposure: -1 } });
+  assert.notEqual(toHex(first.fills[0].color), sharedColor);
+  await plugin.select([second]);
+  assert.deepEqual(plugin.message.edit, firstEdit);
+  assert.equal(toHex(second.fills[0].color), sharedColor);
+  await plugin.select([first]);
+  assert.equal(plugin.message.edit.adjustments.exposure, -1);
+  await plugin.send('undo');
+  assert.deepEqual(plugin.message.edit, firstEdit);
+  assert.equal(toHex(first.fills[0].color), sharedColor);
+  await plugin.send('redo');
+  assert.equal(plugin.message.edit.adjustments.exposure, -1);
+  assert.equal(toHex(second.fills[0].color), sharedColor);
+});
+
+test('reselection preserves state-only color coordinates and respects external paint changes', async () => {
+  const first = shape('first', [solid('#000000')]);
+  const plugin = await runPlugin([first]);
+  const wheelEdit = edit({}, {
+    '#000000': { color: parseHex('#000000'), anchor: neutral, position: { h: 360, s: 0.6, level: 0 } },
+  });
+  await plugin.send('checkpoint', wheelEdit);
+  await plugin.select([]);
+  await plugin.select([first]);
+  assert.deepEqual(plugin.message.edit, wheelEdit);
+  await plugin.send('undo');
+  assert.equal(plugin.message.edit, undefined);
+  await plugin.send('redo');
+  assert.deepEqual(plugin.message.edit, wheelEdit);
+
+  await plugin.select([]);
+  first.fills = [solid('#203040')];
+  await plugin.select([first]);
+  assert.equal(plugin.message.edit, undefined);
+  assert.equal(plugin.message.swatches[0].id, '#203040');
+  await plugin.send('reset');
+  assert.equal(toHex(first.fills[0].color), '#203040');
 });
 
 test('undo remains usable after changing selection and preserves manual changes', async () => {
@@ -406,7 +466,8 @@ test('staged images write only on Apply and preserve Figma paint metadata and un
   const metadata = new Map();
   const plugin = await runPlugin([picture, protectedPicture], { images, metadata, nodes: [picture, elsewhere, protectedPicture] });
   const { session } = plugin.message;
-  assert.deepEqual(plugin.message.images, [{ hash: 'existing', name: 'Cropped image', count: 1 }]);
+  assert.deepEqual(plugin.message.images, [{ hash: 'existing', name: 'Cropped image', count: 1,
+    paintIds: [JSON.stringify([picture.id, 'fills', 0, 'existing'])] }]);
   assert.equal(plugin.message.swatches.length, 0);
   await plugin.messageFromUI({ type: 'load-image', request: 1, session, hash: 'existing' });
   await new Promise(resolve => setImmediate(resolve));

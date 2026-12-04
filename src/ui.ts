@@ -131,11 +131,6 @@ function checkpoint() {
   send({ type: 'checkpoint', session, edit: edit() });
 }
 
-function loadEdit(value?: Edit) {
-  adjustments = value?.adjustments ?? { ...neutral };
-  targets = value?.targets ?? {};
-}
-
 function renderWheelTone(tone: Adjustments) {
   const { brightness, contrast, exposure } = tone;
   const enabled = Boolean(brightness || contrast || exposure);
@@ -427,6 +422,7 @@ for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) 
 }
 window.addEventListener('blur', () => {
   finishDrag();
+  if (frame || sliderCheckpoint) checkpoint();
   shiftHeld = bindingModifier = false;
   showLock();
 });
@@ -808,13 +804,6 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
     notice.textContent = message.text;
     notice.hidden = false;
   }
-  if (message.type === 'edit' && message.session === session) {
-    clearPreviewRequest();
-    loadEdit(message.edit);
-    hasOriginals = message.hasOriginals;
-    render();
-    return;
-  }
   if (message.type !== 'selection') return;
 
   clearPreviewRequest();
@@ -824,13 +813,14 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   finishDrag(false);
   stopWheelMotion();
   session = message.session;
-  loadEdit();
+  adjustments = message.edit?.adjustments ?? { ...neutral };
+  targets = message.edit?.targets ?? {};
   hasOriginals = message.hasOriginals;
   swatches = message.swatches;
   images = message.images ?? [];
   imageEditor.select(session, images);
   showView(images.length && (!swatches.length || view === 'images') ? 'images' : 'colors');
-  active = swatches[0]?.id ?? '';
+  if (!swatches.some(swatch => swatch.id === active)) active = swatches[0]?.id ?? '';
   empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
   protectedToggle.hidden = message.protectedCount === 0;
   editProtected.checked = message.editProtected;
