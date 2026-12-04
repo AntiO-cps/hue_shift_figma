@@ -148,6 +148,14 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   box-shadow: var(--raised-shadow);
 }
 .palette { padding: 8px; }
+.selection-limit {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  margin-top: 12px;
+  padding: 16px;
+}
+.selection-limit p { margin: 0; color: var(--muted); }
 .wheel-stage {
   height: 232px;
   display: grid;
@@ -256,6 +264,26 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 }
 .swatch[aria-pressed="true"] { outline: 1px solid #dbe2ee; outline-offset: 2px; }
 .swatch:focus-visible { outline: 2px solid var(--accent); }
+.palette-pages {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  font-family: var(--mono);
+  color: var(--muted);
+}
+.palette-pages button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+  background: var(--recess);
+  color: var(--text);
+}
+.palette-pages button:disabled { opacity: .45; }
 .hex-button {
   flex: none;
   display: flex;

@@ -17,6 +17,7 @@ export type ImageMessage =
 
 export type UIMessage =
   | { type: 'ready' }
+  | { type: 'load-selection'; session: number }
   | { type: 'load-image'; session: number; request: number; hash: string }
   | { type: 'store-image'; session: number; job: number; request: number; hash: string; bytes: Uint8Array; scale?: number }
   | { type: 'preview-images'; session: number; job: number }
@@ -30,6 +31,7 @@ export type UIMessage =
 
 export type PluginMessage =
   | ImageMessage
+  | { type: 'selection-limit'; session: number; limit: number }
   | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean; edit?: Edit; imageEdit?: ImageEditState }
   | { type: 'warning'; session: number; text: string };
 

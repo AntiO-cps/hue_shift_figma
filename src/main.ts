@@ -54,6 +54,8 @@ function snapshot(paints: PaintList | typeof figma.mixed, style: string | typeof
 }
 
 const neutralEdit: Edit = { adjustments: neutral, targets: {} };
+const selectionLimit = 200;
+const selectionBatchSize = 40;
 const pendingChanges = new Map<Slot, PaintChange>();
 const past: Step[] = [];
 const future: Step[] = [];
@@ -66,6 +68,10 @@ const savedColors = new Map<string, ColorState>();
 let page: PageNode | undefined;
 let selected: readonly SceneNode[] = [];
 let session = 0;
+let selectionRevision = 0;
+let confirmedRevision = -1;
+let waitingRevision: number | undefined;
+let selectionSettled = false;
 let imageSources = new Map<string, ImageSource>();
 let stagedImages: { job: number; replacements: Map<string, ImageReplacement> } | undefined;
 const imageDraft = new Map<Slot, PaintState>();
@@ -194,25 +200,35 @@ function recordEditedLayers(changes: PaintChange[]) {
 }
 
 function sameSelection() {
-  return page !== undefined && figma.currentPage.id === page.id &&
-    selected.length === page.selection.length &&
-    selected.every((node, index) => node.id === page?.selection[index]?.id);
+  const currentPage = figma.currentPage;
+  if (page?.id !== currentPage.id) return false;
+  const selection = currentPage.selection;
+  return selected.length === selection.length && selected.every((node, index) => node.id === selection[index]?.id);
 }
 
-function* selectedNodes(nodes: readonly SceneNode[]): Generator<SceneNode> {
+function* selectedNodes(nodes: readonly SceneNode[]): Generator<SceneNode | null> {
   const seen = new Set<string>();
-  const queue = [...nodes];
-
-  while (queue.length) {
-    const node = queue.pop()!;
+  const stack = [{ nodes, index: 0 }];
+  let visited = 0;
+  while (stack.length) {
+    const level = stack[stack.length - 1];
+    if (level.index === level.nodes.length) {
+      stack.pop();
+      continue;
+    }
+    if (visited > 0 && visited % selectionBatchSize === 0) yield null;
+    visited++;
+    const node = level.nodes[level.index++];
     if (seen.has(node.id) || node.removed || node.locked || !node.visible) continue;
     seen.add(node.id);
     yield node;
 
-    if ('children' in node) {
-      for (let index = node.children.length - 1; index >= 0; index--) queue.push(node.children[index]);
-    }
+    if ('children' in node) stack.push({ nodes: node.children, index: 0 });
   }
+}
+
+function yieldSelectionThread() {
+  return new Promise<void>(resolve => setTimeout(resolve, 0));
 }
 
 function forgetOriginal(nodeId: string, part: string) {
@@ -306,7 +322,7 @@ function restoreColorState(hasProtectedColors: boolean) {
   initialEdit = currentEdit = state.edit && { adjustments: state.edit.adjustments, targets };
 }
 
-async function readSelection() {
+async function readSelection(confirmed = false) {
   restoreImageDraft();
   checkpoint();
   if (!sameSelection()) editProtected = false;
@@ -316,12 +332,35 @@ async function readSelection() {
   }
   initialEdit = currentEdit = undefined;
 
-  const current = ++session;
+  if (!confirmed) session++;
+  const revision = selectionRevision;
+  const isCurrent = () => !closing && revision === selectionRevision;
+  selectionSettled = false;
+  waitingRevision = undefined;
   page = figma.currentPage;
-  selected = [...page.selection];
+  selected = page.selection;
   slots.length = 0;
   stagedImages = undefined;
   const images = imageSources = new Map<string, ImageSource>();
+  let nodes: Iterable<SceneNode | null> = selectedNodes(selected);
+  if (confirmedRevision !== revision) {
+    const checked: (SceneNode | null)[] = [];
+    let count = 0;
+    for (const node of nodes) {
+      if (!node) {
+        await yieldSelectionThread();
+        if (!isCurrent()) return;
+      } else if (++count > selectionLimit) {
+        if (!isCurrent() || !sameSelection()) return;
+        waitingRevision = revision;
+        selectionSettled = true;
+        post({ type: 'selection-limit', session, limit: selectionLimit });
+        return;
+      }
+      checked.push(node);
+    }
+    nodes = checked;
+  }
   const imageRecords: ImageRecord[] = [];
 
   const swatches = new Map<string, Swatch>();
@@ -332,7 +371,7 @@ async function readSelection() {
 
   function capture(node: SceneNode, part: string, original: PaintState, access: Access, span?: TextSpan) {
     function addSlot(resolved: PaintList) {
-      if (current !== session || !sameSelection()) return;
+      if (!isCurrent()) return;
       let hasColor = false;
       const linked = Boolean(original.style);
       const expected = JSON.stringify(original);
@@ -408,7 +447,13 @@ async function readSelection() {
     });
   }
 
-  for (const node of selectedNodes([...selected].reverse())) {
+  for (const node of nodes) {
+    if (!node) {
+      await Promise.all(pending.splice(0));
+      await yieldSelectionThread();
+      if (!isCurrent()) return;
+      continue;
+    }
     const spans = cachedSpans(node.id);
     if (node.type === 'TEXT' || node.type === 'TEXT_PATH') spans.push(...storedTextSpans(node));
     const usable = () => !node.removed && !node.locked && node.visible;
@@ -447,7 +492,7 @@ async function readSelection() {
         });
 
         pending.push(Promise.allSettled(loading).then(results => {
-          if (current === session && sameSelection() && !results.some(result => result.status === 'rejected')) return add();
+          if (isCurrent() && !results.some(result => result.status === 'rejected')) return add();
         }));
       }
     }
@@ -462,9 +507,13 @@ async function readSelection() {
   }
 
   if (pending.length) await Promise.all(pending);
-  if (current !== session || !sameSelection()) return;
+  if (!isCurrent() || !sameSelection()) return;
   restoreColorState(protectedCount > 0);
-  for (const slot of slots) {
+  for (const [index, slot] of slots.entries()) {
+    if (index > 0 && index % selectionBatchSize === 0) {
+      await yieldSelectionThread();
+      if (!isCurrent()) return;
+    }
     if (!slot.hasColor) continue;
     mapPaintColors(slot.resolved, (color, alias) => {
       if (!editProtected && (slot.original.style || alias)) return color;
@@ -481,6 +530,7 @@ async function readSelection() {
     draft: firstImage.draft && imageRecords.every(record => record.draft && sameImageEdit(record.draft, firstImage.draft!))
       ? firstImage.draft : undefined,
   } : undefined;
+  selectionSettled = true;
   post({
     type: 'selection', session, swatches: [...swatches.values()], images: [...images.values()], protectedCount, editProtected,
     hasOriginals: selectionHasOriginals(), edit: currentEdit, imageEdit,
@@ -515,10 +565,11 @@ async function writeSelection(
   next: (slot: Slot, live: PaintState, saved?: CachedPaint) => PaintState,
   matches: (slot: Slot, saved?: CachedPaint) => boolean = () => true,
 ) {
-  const editedNodes = new Set<string>();
   let skipped = 0;
-  for (const slot of slots) {
-    if (!sameSelection()) break;
+  const revision = selectionRevision;
+  for (const [index, slot] of slots.entries()) {
+    if (index > 0 && index % selectionBatchSize === 0) await yieldSelectionThread();
+    if (closing || revision !== selectionRevision) break;
     const saved = originals.get(slot.nodeId)?.get(slot.part);
     if (!matches(slot, saved)) continue;
     if (slot.unavailable) {
@@ -539,19 +590,18 @@ async function writeSelection(
       const existing = pendingChanges.get(slot);
       const after = await writePaints(slot, paints, live, original);
       pendingChanges.set(slot, { slot, before: existing?.before ?? live, after, original });
-      editedNodes.add(slot.nodeId);
     } catch {
       slot.unavailable = true;
       skipped++;
     }
   }
-  return { updated: editedNodes.size, skipped };
+  return skipped;
 }
 
 async function render(edit?: Edit) {
   restoreImageDraft();
   currentEdit = edit;
-  const { skipped } = await writeSelection((slot, live, saved) => {
+  const skipped = await writeSelection((slot, live, saved) => {
     if (!edit) return saved?.original ?? live;
     const linked = Boolean(slot.original.style);
     const paints = mapPaintColors(slot.resolved, (color, alias) =>
@@ -623,6 +673,7 @@ function previewImages(job: number) {
 }
 
 async function loadImage(message: Extract<UIMessage, { type: 'load-image' }>) {
+  if (!selectionSettled || waitingRevision !== undefined) return;
   let bytes: Uint8Array | null = null;
   try {
     if (message.session === session && sameSelection() && imageSources.has(message.hash)) bytes = await figma.getImageByHash(message.hash)?.getBytesAsync() ?? null;
@@ -656,13 +707,14 @@ async function applyImages(job: number, edit: ImageAdjustments) {
   const replacements = stagedImages?.job === job ? stagedImages.replacements : new Map<string, ImageReplacement>();
   stagedImages = undefined;
   checkpoint();
-  const { skipped } = await writeSelection(
+  const skipped = await writeSelection(
     (slot, live) => ({ ...live, paints: replaceImageHashes(live.paints, replacements, index => slot.images.get(index)?.source) }),
     slot => slot.images.size > 0,
   );
+  const selectionChanged = !sameSelection();
   const changed = new Set<string>();
   for (const slot of slots) {
-    if (slot.unavailable || (!sameSelection() && !pendingChanges.has(slot))) continue;
+    if (slot.unavailable || (selectionChanged && !pendingChanges.has(slot))) continue;
     const live = slot.read();
     if (!live || JSON.stringify(live) !== slot.expected) continue;
     for (const [index, record] of slot.images) {
@@ -799,8 +851,11 @@ figma.on('close', () => {
 });
 
 figma.on('selectionchange', () => {
+  selectionRevision++;
   void schedule(async () => {
-    if (!sameSelection()) await readSelection();
+    if (!selectionSettled || !sameSelection() || (waitingRevision !== undefined && waitingRevision !== selectionRevision)) {
+      await readSelection();
+    }
   });
 });
 
@@ -812,6 +867,21 @@ figma.ui.onmessage = (message: UIMessage) => {
       return;
     }
     if (message.session !== session || !sameSelection()) return;
+    if (message.type === 'load-selection') {
+      if (waitingRevision !== selectionRevision) return;
+      confirmedRevision = selectionRevision;
+      try {
+        await readSelection(true);
+      } catch (error) {
+        if (confirmedRevision === selectionRevision) {
+          waitingRevision = selectionRevision;
+          selectionSettled = true;
+        }
+        throw error;
+      }
+      return;
+    }
+    if (!selectionSettled || waitingRevision !== undefined) return;
 
     switch (message.type) {
       case 'set-protected':

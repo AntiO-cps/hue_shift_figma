@@ -15,6 +15,7 @@ npm run build
 
 ## Use
 
+- Selections up to 200 layers load automatically. Larger selections, including layers inside selected containers, require **Load selection**. Switch selections to stop the current load. Large palettes show swatches in pages.
 - **Saturation** shows hue around the wheel and saturation from the center to the edge. Moving a node keeps its HSB brightness.
 - **Brightness** shows hue around the same wheel and HSB brightness from black at the center to full brightness at the edge. Moving a node keeps its saturation.
 - The lock starts on. Hold **Ctrl** or **Command** to invert binding while dragging the wheel or a Wheel Color slider. Hold **Shift** to constrain a wheel drag to its first dominant direction: hue or the active radial channel.

@@ -60,7 +60,7 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
       setBoundVariableForPaint: ({ boundVariables, ...paint }) => paint,
     },
   };
-  vm.runInNewContext(compiled.outputFiles[0].text, { figma, __html__: '' });
+  vm.runInNewContext(compiled.outputFiles[0].text, { figma, __html__: '', setTimeout });
   await ui.onmessage({ type: 'ready' });
 
   return {
@@ -82,6 +82,75 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
 function edit(changes = {}, targets = {}) {
   return { adjustments: { ...neutral, ...changes }, targets };
 }
+
+test('200 layers load automatically', async () => {
+  const nodes = Array.from({ length: 200 }, (_, index) => shape(`layer-${index}`, [solid('#FF0000')]));
+  const plugin = await runPlugin(nodes);
+  assert.equal(plugin.message.type, 'selection');
+  assert.equal(plugin.message.swatches[0].count, 200);
+});
+
+test('large nested selections require confirmation before paint access', async () => {
+  let reads = 0;
+  const nodes = Array.from({ length: 200 }, (_, index) => {
+    const node = shape(`layer-${index}`, [solid('#FF0000')]);
+    let fills = node.fills;
+    Object.defineProperty(node, 'fills', {
+      get: () => { reads++; return fills; },
+      set: value => { fills = value; },
+    });
+    return node;
+  });
+  const group = shape('group', [], { children: nodes });
+  const plugin = await runPlugin([group, nodes[0]]);
+  assert.equal(plugin.message.type, 'selection-limit');
+  assert.equal(plugin.message.limit, 200);
+  assert.equal(reads, 0);
+  await plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(reads, 0);
+
+  await plugin.send('load-selection');
+  assert.equal(plugin.message.type, 'selection');
+  assert.equal(plugin.message.swatches[0].count, 200);
+  await plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(toHex(nodes.at(-1).fills[0].color), '#00FF00');
+  await plugin.send('reset');
+  assert.equal(plugin.message.type, 'selection');
+  assert.equal(toHex(nodes.at(-1).fills[0].color), '#FF0000');
+});
+
+test('new selections cancel earlier confirmations and interrupt an active load', async () => {
+  const nodes = Array.from({ length: 240 }, (_, index) => shape(`layer-${index}`, [solid('#FF0000')]));
+  const small = shape('small', [solid('#196AAC')]);
+  const plugin = await runPlugin(nodes);
+  assert.equal(plugin.message.type, 'selection-limit');
+  const blocked = plugin.message.session;
+  await plugin.select([small]);
+  await plugin.send('load-selection', undefined, blocked);
+  assert.equal(plugin.message.swatches[0].id, '#196AAC');
+
+  await plugin.select(nodes);
+  const deadline = Date.now() + 2000;
+  while (plugin.message.type !== 'selection-limit' && Date.now() < deadline) {
+    await new Promise(resolve => setTimeout(resolve, 2));
+  }
+  assert.equal(plugin.message.type, 'selection-limit');
+  let interrupted = false;
+  const first = nodes[0].fills;
+  const confirmSession = plugin.message.session;
+  Object.defineProperty(nodes[0], 'fills', { get() {
+    if (!interrupted) {
+      interrupted = true;
+      queueMicrotask(() => { void plugin.select([small]); });
+    }
+    return first;
+  } });
+  await plugin.send('load-selection');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(interrupted);
+  assert.equal(plugin.message.swatches[0].id, '#196AAC');
+  assert.ok(!plugin.messages.some(message => message.type === 'selection' && message.session === confirmSession));
+});
 
 test('HEX, HSB, RGB and HSL round-trip representative colors', () => {
   for (const hex of ['#000000', '#FFFFFF', '#7F7F7F', '#00FF00', '#316AC7', '#E92875']) {

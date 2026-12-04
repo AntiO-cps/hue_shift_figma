@@ -12,6 +12,11 @@ function element<T extends HTMLElement>(id: string): T {
 }
 
 const wheel = element('wheel');
+const toolbar = element('toolbar');
+const viewStack = element('view-stack');
+const selectionLimit = element('selection-limit');
+const selectionLimitMessage = element('selection-limit-message');
+const loadSelection = element<HTMLButtonElement>('load-selection');
 const wheelDisc = element('wheel-disc');
 const wheelFade = element('wheel-fade');
 const toneChannels = document.querySelectorAll('#wheel-tone feComponentTransfer > *');
@@ -29,6 +34,10 @@ const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
 const needle = element('needle');
 const swatchesBar = element('swatches');
+const palettePages = element('palette-pages');
+const palettePageLabel = element('palette-page');
+const previousSwatches = element<HTMLButtonElement>('previous-swatches');
+const nextSwatches = element<HTMLButtonElement>('next-swatches');
 const empty = element('empty');
 const notice = element('notice');
 const resetButton = element<HTMLButtonElement>('reset');
@@ -43,6 +52,7 @@ const editorError = element('editor-error');
 const selector = element<HTMLSelectElement>('format');
 
 const paintUI = new Map<string, { marker: HTMLButtonElement; swatch: HTMLButtonElement }>();
+const swatchesPerPage = 120;
 type Tone = Extract<Adjustment, 'brightness' | 'contrast' | 'exposure'>;
 type Control = { row: HTMLElement; setValue(value: number): void; paint(gradient: string, color: string): void };
 const wheelFields = new Map<keyof HueColor, Control>();
@@ -54,6 +64,8 @@ const wheelControls = {
 };
 let session = 0;
 let swatches: Swatch[] = [];
+let visibleSwatches: Swatch[] = [];
+let palettePage = 0;
 let images: ImageSource[] = [];
 let protectedCount = 0;
 let view: 'colors' | 'images' = 'colors';
@@ -156,7 +168,7 @@ function render() {
   const tone = { ...neutral, brightness, contrast, exposure };
   renderWheelTone(tone);
   let activePosition: HueColor | undefined;
-  for (const source of swatches) {
+  for (const source of visibleSwatches) {
     const { id, count } = source;
     const { color, position } = swatchState(source, currentEdit);
     const { x, y } = project(position, mode);
@@ -428,8 +440,15 @@ function fillPalette() {
   paintUI.clear();
   markers.replaceChildren();
   swatchesBar.replaceChildren();
+  const start = palettePage * swatchesPerPage;
+  visibleSwatches = swatches.slice(start, start + swatchesPerPage);
+  const pages = Math.ceil(swatches.length / swatchesPerPage);
+  palettePages.hidden = pages <= 1;
+  palettePageLabel.textContent = `${palettePage + 1} / ${pages}`;
+  previousSwatches.disabled = palettePage === 0;
+  nextSwatches.disabled = palettePage + 1 >= pages;
 
-  for (const { id } of swatches) {
+  for (const { id } of visibleSwatches) {
     const marker = document.createElement('button');
     const swatch = document.createElement('button');
     marker.className = 'marker';
@@ -474,6 +493,26 @@ function fillPalette() {
     paintUI.set(id, { marker, swatch });
   }
 }
+
+function turnPalettePage(step: number) {
+  finishDrag();
+  palettePage += step;
+  fillPalette();
+  swatchesBar.scrollLeft = 0;
+  active = visibleSwatches[0]?.id ?? '';
+  render();
+  const current = document.activeElement;
+  if (current === previousSwatches && previousSwatches.disabled) nextSwatches.focus();
+  if (current === nextSwatches && nextSwatches.disabled) previousSwatches.focus();
+}
+
+previousSwatches.addEventListener('click', () => turnPalettePage(-1));
+nextSwatches.addEventListener('click', () => turnPalettePage(1));
+loadSelection.addEventListener('click', () => {
+  loadSelection.disabled = true;
+  loadSelection.textContent = 'Loading…';
+  send({ type: 'load-selection', session });
+});
 
 function makeControl(
   id: string,
@@ -809,7 +848,7 @@ pasteButton.addEventListener('click', () => {
 window.addEventListener('keydown', event => {
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
-  if (editor.open) return;
+  if (editor.open || !selectionLimit.hidden) return;
   const key = event.key.toLowerCase();
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
@@ -830,10 +869,16 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
     return;
   }
   if (message.type === 'warning' && message.session === session) {
-    notice.textContent = message.text;
-    notice.hidden = false;
+    if (selectionLimit.hidden) {
+      notice.textContent = message.text;
+      notice.hidden = false;
+    } else {
+      selectionLimitMessage.textContent = message.text;
+      loadSelection.textContent = 'Retry';
+      loadSelection.disabled = false;
+    }
   }
-  if (message.type !== 'selection') return;
+  if (message.type !== 'selection' && message.type !== 'selection-limit') return;
 
   clearPreviewRequest();
   clearSliderCheckpoint();
@@ -842,19 +887,29 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   finishDrag(false);
   stopWheelMotion();
   session = message.session;
-  adjustments = message.edit?.adjustments ?? { ...neutral };
-  targets = message.edit?.targets ?? {};
-  hasOriginals = message.hasOriginals;
-  swatches = message.swatches;
-  images = message.images ?? [];
-  protectedCount = message.protectedCount;
-  imageEditor.select(session, images, message.imageEdit);
+  const selection = message.type === 'selection' ? message : undefined;
+  selectionLimit.hidden = Boolean(selection);
+  toolbar.hidden = viewStack.hidden = !selection;
+  if (message.type === 'selection-limit') {
+    selectionLimitMessage.textContent = `More than ${message.limit} layers selected.`;
+    loadSelection.textContent = 'Load selection';
+    loadSelection.disabled = false;
+  }
+  adjustments = selection?.edit?.adjustments ?? { ...neutral };
+  targets = selection?.edit?.targets ?? {};
+  hasOriginals = selection?.hasOriginals ?? false;
+  swatches = selection?.swatches ?? [];
+  images = selection?.images ?? [];
+  protectedCount = selection?.protectedCount ?? 0;
+  imageEditor.select(session, images, selection?.imageEdit);
   const hasColorView = Boolean(swatches.length || protectedCount);
   showView(images.length && (!hasColorView || view === 'images') ? 'images' : 'colors');
-  if (!swatches.some(swatch => swatch.id === active)) active = swatches[0]?.id ?? '';
+  const activeIndex = swatches.findIndex(swatch => swatch.id === active);
+  if (activeIndex < 0) active = swatches[0]?.id ?? '';
+  palettePage = Math.floor(Math.max(0, activeIndex) / swatchesPerPage);
   empty.textContent = protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
   setVisible(protectedRegion, protectedCount > 0);
-  editProtected.checked = message.editProtected;
+  editProtected.checked = selection?.editProtected ?? false;
   editProtected.disabled = false;
   notice.hidden = true;
   fillPalette();

@@ -8,7 +8,7 @@
 </head>
 <body>
   <main class="panel">
-    <header class="toolbar">
+    <header class="toolbar" id="toolbar">
       <div class="modes" id="modes" role="group" aria-label="Color view">
         <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
         <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
@@ -30,6 +30,10 @@
     </header>
 
     <div class="workspace">
+      <section class="palette selection-limit" id="selection-limit" aria-label="Large selection" hidden>
+        <p id="selection-limit-message" role="status"></p>
+        <button type="button" class="apply-button" id="load-selection">Load selection</button>
+      </section>
       <div class="collapse" id="view-switch-region" inert aria-hidden="true">
         <div class="collapse-content">
           <div class="view-switch" id="view-switch" role="group" aria-label="Selection type" data-view="colors">
@@ -38,7 +42,7 @@
           </div>
         </div>
       </div>
-      <div class="view-stack">
+      <div class="view-stack" id="view-stack">
         <div id="color-view">
           <section class="palette" aria-label="Selection colors">
             <div class="wheel-stage">
@@ -66,6 +70,15 @@
               <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
                 <span class="hex-text" id="current-hex">—</span>
                 <!-- mdi:pencil-outline -->
+              </button>
+            </div>
+            <div class="palette-pages" id="palette-pages" role="group" aria-label="Swatch pages" hidden>
+              <button type="button" id="previous-swatches" aria-label="Previous swatches" title="Previous swatches">
+                <!-- mdi:chevron-left -->
+              </button>
+              <span id="palette-page" role="status"></span>
+              <button type="button" id="next-swatches" aria-label="Next swatches" title="Next swatches">
+                <!-- mdi:chevron-right -->
               </button>
             </div>
             <div class="collapse" id="protected-region" inert aria-hidden="true">
