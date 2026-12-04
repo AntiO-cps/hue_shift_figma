@@ -25,11 +25,10 @@ function shape(id, fills, options = {}) {
 
 const mixed = Symbol('mixed');
 
-async function runPlugin(selection, { metadata = new Map(), images = new Map(), nodes = selection, variables = new Map() } = {}) {
+async function runPlugin(selection, { metadata = new Map(), images = new Map(), variables = new Map() } = {}) {
   const messages = [];
   const events = new Map();
   const currentPage = { id: 'page', type: 'PAGE', selection };
-  for (const node of nodes) node.parent = currentPage;
   const ui = {
     postMessage: message => messages.push(JSON.parse(JSON.stringify(message))),
   };
@@ -41,9 +40,7 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
     commitUndo() { undoSteps++; },
     loadFontAsync: () => Promise.resolve(),
     root: {
-      getPluginDataKeys: () => [...metadata.keys()],
-      getPluginData: key => metadata.get(key) ?? '',
-      setPluginData: (key, value) => { if (value) metadata.set(key, value); else metadata.delete(key); },
+      setPluginData: (key, value) => metadata.set(key, value),
     },
     getImageByHash: hash => images.has(hash) ? { getBytesAsync: async () => images.get(hash) } : null,
     createImage: bytes => {
@@ -51,8 +48,6 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
       images.set(hash, bytes);
       return { hash };
     },
-    getNodeByIdAsync: async id => nodes.find(node => node.id === id),
-    viewport: { scrollAndZoomIntoView() {} },
     variables: {
       getVariableByIdAsync: async id => variables.get(id) ?? null,
       setBoundVariableForPaint: ({ boundVariables, ...paint }) => paint,
@@ -64,7 +59,6 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
   return {
     get message() { return messages.at(-1); },
     get undoSteps() { return undoSteps; },
-    get selection() { return currentPage.selection; },
     messages,
     messageFromUI(message) { return ui.onmessage(message); },
     send(type, edit, session) {
@@ -212,7 +206,7 @@ test('undo groups live writes, redo restores the edit, and reset can be undone',
   assert.equal(toHex(first.fills[0].color), '#FF0000');
 });
 
-test('locating a single edited layer restores its grouped edit and independent history', async () => {
+test('reselecting a single edited layer restores its grouped edit and independent history', async () => {
   const first = shape('first', [solid('#FF0000')], { name: 'First' });
   const second = shape('second', [solid('#FF0000')], { name: 'Second' });
   const plugin = await runPlugin([first, second]);
@@ -223,10 +217,7 @@ test('locating a single edited layer restores its grouped edit and independent h
   const sharedColor = toHex(first.fills[0].color);
   assert.notEqual(sharedColor, '#FF0000');
   await plugin.select([]);
-  await plugin.messageFromUI({ type: 'locate-layer', id: first.id });
-  assert.equal(plugin.selection.length, 1);
-  assert.equal(plugin.selection[0], first);
-  await plugin.select(plugin.selection);
+  await plugin.select([first]);
   assert.deepEqual(plugin.message.edit, firstEdit);
   assert.equal(plugin.message.swatches[0].id, '#FF0000');
   await plugin.send('checkpoint', { ...firstEdit, adjustments: { ...firstEdit.adjustments, exposure: -1 } });
@@ -464,7 +455,7 @@ test('staged images write only on Apply and preserve Figma paint metadata and un
   const protectedPicture = shape('c', [image], { fillStyleId: 'linked' });
   const images = new Map([['existing', Uint8Array.of(10, 20)]]);
   const metadata = new Map();
-  const plugin = await runPlugin([picture, protectedPicture], { images, metadata, nodes: [picture, elsewhere, protectedPicture] });
+  const plugin = await runPlugin([picture, protectedPicture], { images, metadata });
   const { session } = plugin.message;
   assert.deepEqual(plugin.message.images, [{ hash: 'existing', name: 'Cropped image', count: 1,
     paintIds: [JSON.stringify([picture.id, 'fills', 0, 'existing'])] }]);
@@ -482,8 +473,8 @@ test('staged images write only on Apply and preserve Figma paint metadata and un
   assert.deepEqual({ ...picture.fills[0], imageHash: 'existing' }, image);
   assert.equal(elsewhere.fills[0], image);
   assert.equal(protectedPicture.fills[0], image);
-  assert.deepEqual(plugin.messages.findLast(message => message.type === 'edited-layers').layers,
-    [{ id: 'a', name: 'Cropped image' }]);
+  assert.deepEqual([...metadata.keys()], ['edited-layer/a']);
+  assert.equal(JSON.parse(metadata.get('edited-layer/a')).name, 'Cropped image');
   await plugin.send('undo');
   assert.equal(picture.fills[0], image);
   await plugin.send('redo');
@@ -491,27 +482,26 @@ test('staged images write only on Apply and preserve Figma paint metadata and un
   assert.ok(metadata.has('edited-layer/a'));
 });
 
-test('changing selection cancels staged images and previously edited layers can be located after reopening', async () => {
+test('changing selection cancels staged images and edited layers stay recorded in the document', async () => {
   const image = { type: 'IMAGE', imageHash: 'existing', scaleMode: 'FIT' };
   const picture = shape('picture', [image], { name: 'Picture' });
   const colorLayer = shape('color', [solid('#FF0000')], { name: 'Colored layer' });
   const images = new Map([['existing', Uint8Array.of(10)]]);
   const metadata = new Map();
-  const nodes = [picture, colorLayer];
-  const plugin = await runPlugin([picture], { images, metadata, nodes });
+  const plugin = await runPlugin([picture], { images, metadata });
   const { session } = plugin.message;
   await plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing', bytes: Uint8Array.of(20) });
   await plugin.select([colorLayer]);
   await plugin.messageFromUI({ type: 'apply-images', job: 1, session });
   assert.equal(picture.fills[0], image);
   await plugin.send('checkpoint', edit({ hue: 120 }));
-  const reopened = await runPlugin([picture], { images, metadata, nodes });
-  await reopened.messageFromUI({ type: 'edited-layers' });
-  assert.deepEqual(reopened.message.layers, [{ id: 'color', name: 'Colored layer' }]);
-  await reopened.messageFromUI({ type: 'locate-layer', id: 'color' });
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(reopened.selection[0], colorLayer);
-  assert.equal(reopened.message.type, 'layer-located');
+  assert.deepEqual([...metadata.keys()], ['edited-layer/color']);
+  const record = metadata.get('edited-layer/color');
+  assert.equal(JSON.parse(record).name, 'Colored layer');
+  assert.ok(Number.isFinite(JSON.parse(record).time));
+  const reopened = await runPlugin([picture], { images, metadata });
+  assert.equal(metadata.get('edited-layer/color'), record);
+  assert.deepEqual(reopened.messages.map(message => message.type), ['selection']);
 });
 
 test('Shift-constrained movement changes only its dominant color axis', () => {
@@ -546,7 +536,7 @@ test('opting into protected colors edits only changed local paints and restores 
   };
   const outside = shape('outside', original, { fillStyleId: 'paint-style' });
   const variables = new Map([['token', { resolveForConsumer: () => ({ value: parseHex('#00FF00') }) }]]);
-  const plugin = await runPlugin([selected], { nodes: [selected, outside], variables });
+  const plugin = await runPlugin([selected], { variables });
   assert.equal(plugin.message.protectedCount, 2);
   assert.deepEqual(plugin.message.swatches, []);
   await plugin.messageFromUI({ type: 'set-protected', enabled: true, session: plugin.message.session });
@@ -598,7 +588,7 @@ test('live image drafts revert on selection change, with tiled scale preserved',
   const other = shape('other', [solid('#FFFFFF')]);
   const images = new Map([['existing', Uint8Array.of(10)]]);
   const metadata = new Map();
-  const plugin = await runPlugin([picture], { images, nodes: [picture, other], metadata });
+  const plugin = await runPlugin([picture], { images, metadata });
   const { session } = plugin.message;
   await plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'existing',
     bytes: Uint8Array.of(20), scale: 0.5 });

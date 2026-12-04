@@ -509,31 +509,7 @@ dialog::backdrop { background: #10131b78; }
 .apply-button:enabled:hover { background: #ffb777; }
 .apply-button:disabled { border-color: var(--edge); background: var(--surface); color: var(--muted); }
 #image-message { margin: 0 4px; }
-#image-message:empty, #layers-message:empty { display: none; }
-
-#layers-list {
-  display: grid;
-  gap: 4px;
-  max-height: min(360px, 60vh);
-  overflow-y: auto;
-  padding: 0;
-  margin: 12px 0 0;
-  list-style: none;
-}
-#layers-list:empty { display: none; }
-#layers-list button {
-  width: 100%;
-  min-height: 36px;
-  padding: 4px 8px;
-  overflow: hidden;
-  border: 1px solid var(--edge);
-  border-radius: 8px;
-  background: var(--recess);
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-#layers-list button:hover { border-color: #687589; color: var(--accent); }
+#image-message:empty { display: none; }
 
 .protected-toggle {
   display: flex;

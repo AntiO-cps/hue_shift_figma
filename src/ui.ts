@@ -3,7 +3,7 @@ import {
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
-import { type Edit, type EditedLayer, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
+import { type Edit, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders, type WheelAxis, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -18,9 +18,6 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const modesGroup = element('modes');
 const imageHeading = element('image-heading');
 const viewSwitch = element('view-switch');
-const layerDialog = element<HTMLDialogElement>('layers-dialog');
-const layerList = element('layers-list');
-const layerMessage = element('layers-message');
 const colorView = element('color-view');
 const protectedToggle = element('protected-toggle');
 const editProtected = element<HTMLInputElement>('edit-protected');
@@ -223,22 +220,6 @@ function showView(next: typeof view) {
   }
   imageEditor.show(photos);
   refreshReset();
-}
-
-function showEditedLayers(layers: EditedLayer[]) {
-  layerList.replaceChildren(...layers.map(layer => {
-    const item = document.createElement('li');
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = layer.name;
-    button.addEventListener('click', () => {
-      layerMessage.textContent = '';
-      send({ type: 'locate-layer', id: layer.id });
-    });
-    item.append(button);
-    return item;
-  }));
-  layerMessage.textContent = layers.length ? '' : 'No edited layers yet.';
 }
 
 function activate(id: string) {
@@ -629,11 +610,6 @@ editProtected.addEventListener('change', () => {
   editProtected.disabled = true;
   send({ type: 'set-protected', session, enabled: editProtected.checked });
 });
-element('edited-layers').addEventListener('click', () => {
-  if (!layerDialog.open) layerDialog.showModal();
-  send({ type: 'edited-layers' });
-});
-element('close-layers').addEventListener('click', () => layerDialog.close());
 
 const fieldLabels: Record<ColorFormat, string[]> = {
   HEX: ['HEX'],
@@ -768,7 +744,7 @@ resetButton.addEventListener('click', () => {
 window.addEventListener('keydown', event => {
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
-  if (editor.open || layerDialog.open) return;
+  if (editor.open) return;
   const key = event.key.toLowerCase();
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
@@ -784,18 +760,6 @@ window.addEventListener('keydown', event => {
 window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: PluginMessage }>) => {
   const message = event.data?.pluginMessage;
   if (!message) return;
-  if (message.type === 'edited-layers') {
-    showEditedLayers(message.layers);
-    return;
-  }
-  if (message.type === 'layer-unavailable') {
-    layerMessage.textContent = 'This layer is no longer available.';
-    return;
-  }
-  if (message.type === 'layer-located') {
-    if (layerDialog.open) layerDialog.close();
-    return;
-  }
   if (message.type === 'image-data' || message.type === 'image-stored' || message.type === 'images-applied') {
     imageEditor.receive(message);
     return;

@@ -24,13 +24,13 @@ npm run build
 - Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Click the swatch next to the Edit Color inputs to open the system color picker. Picking a color or typing a valid value updates the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
 - Reselect a layer to resume its wheel and tone adjustments during the current plugin run. Use the reset icon to restore the original paints.
+- Hue Shift records edited layers in the document’s plugin data across runs.
 
-### Images and edited layers
+### Images
 
 - A selection with image fills shows the image editor. When the selection also contains editable colors, use **Colors** or **Images** to switch views.
 - Adjust HSB, Brightness, Contrast and Exposure with live preview on the Figma canvas. Turn on **Colorize** to apply one hue while retaining the image’s tonal variation. Click **Apply** to confirm a full-resolution transform. Deselecting a layer restores the image fills from before the draft. Reselect it during the same plugin run to resume the draft, live preview, and draft history. Figma retains the fill’s crop, opacity, blend mode and existing filters.
 - Each Apply is one undo step. The reset icon clears a draft or restores the selected paints to the values before this plugin run. Animated sources and linked styles are skipped.
-- Open **Edited layers** in the toolbar and select a layer to locate it on the canvas. The document retains the list across selection changes and plugin sessions.
 
 Hue Shift changes editable solid fills, strokes, text fills and gradient stops. It preserves opacity and gradient positions. Styles and variable bindings are protected until you enable local edits.
 

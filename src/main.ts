@@ -1,6 +1,6 @@
 import { neutral, type Color } from './color.ts';
 import { mapPaintColors, replaceImageHashes, swatchId, type ImageReplacement } from './paints.ts';
-import { previewColor, type Edit, type EditedLayer, type ImageSource, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
+import { previewColor, type Edit, type ImageSource, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
 
 type PaintList = readonly Paint[];
 type PaintState = { paints: PaintList; style: string };
@@ -59,9 +59,7 @@ let stagedImages: { job: number; replacements: Map<string, ImageReplacement> } |
 const imageDraft = new Map<Slot, PaintState>();
 let editProtected = false;
 let queue = Promise.resolve();
-const editedLayers = new Map<string, EditedLayer & { time: number }>();
 const layerKeyPrefix = 'edited-layer/';
-let locatingLayer = 0;
 let closing = false;
 
 function schedule(work: () => void | Promise<void>) {
@@ -76,64 +74,17 @@ function post(message: PluginMessage) {
   if (!closing) figma.ui.postMessage(message);
 }
 
-function postEditedLayers() {
-  const layers = [...editedLayers.values()].sort((a, b) => b.time - a.time)
-    .map(({ id, name }) => ({ id, name }));
-  post({ type: 'edited-layers', session, layers });
-}
-
-function loadEditedLayers() {
-  for (const key of figma.root?.getPluginDataKeys() ?? []) {
-    if (!key.startsWith(layerKeyPrefix)) continue;
-    try {
-      const id = key.slice(layerKeyPrefix.length);
-      const { name, time } = JSON.parse(figma.root.getPluginData(key));
-      if (typeof name === 'string' && Number.isFinite(time)) editedLayers.set(id, { id, name, time });
-    } catch {
-      // Ignore outdated or malformed metadata.
-    }
-  }
-  postEditedLayers();
-}
-
 function recordEditedLayers(changes: PaintChange[]) {
+  const recorded = new Set<string>();
   const time = Date.now();
-  for (const { slot } of changes) {
-    if (editedLayers.get(slot.nodeId)?.time === time) continue;
-    const layer = { id: slot.nodeId, name: slot.layerName, time };
-    editedLayers.set(layer.id, layer);
+  for (const { slot: { nodeId, layerName } } of changes) {
+    if (recorded.has(nodeId)) continue;
+    recorded.add(nodeId);
     try {
-      figma.root?.setPluginData(layerKeyPrefix + layer.id, JSON.stringify({ name: layer.name, time }));
+      figma.root.setPluginData(layerKeyPrefix + nodeId, JSON.stringify({ name: layerName, time }));
     } catch {
-      // The list remains available for this run if the file cannot store plugin data.
+      // Paint edits and undo remain available if the file cannot store plugin data.
     }
-  }
-  if (changes.length) postEditedLayers();
-}
-
-async function locateLayer(id: string) {
-  if (!editedLayers.has(id)) return;
-  const request = ++locatingLayer;
-  try {
-    const node = await figma.getNodeByIdAsync(id);
-    if (request !== locatingLayer) return;
-    if (!node || !('visible' in node)) {
-      editedLayers.delete(id);
-      figma.root?.setPluginData(layerKeyPrefix + id, '');
-      postEditedLayers();
-      post({ type: 'layer-unavailable', id });
-      return;
-    }
-    let parent = node.parent;
-    while (parent && parent.type !== 'PAGE') parent = parent.parent;
-    if (!parent) return;
-    if (parent.id !== figma.currentPage.id) await figma.setCurrentPageAsync(parent);
-    if (request !== locatingLayer || node.removed) return;
-    figma.currentPage.selection = [node];
-    figma.viewport.scrollAndZoomIntoView([node]);
-    post({ type: 'layer-located', id });
-  } catch {
-    if (request === locatingLayer) post({ type: 'layer-unavailable', id });
   }
 }
 
@@ -642,16 +593,9 @@ figma.on('selectionchange', () => {
 
 figma.ui.onmessage = (message: UIMessage) => {
   if (message.type === 'load-image') return loadImage(message);
-  if (message.type === 'locate-layer') return locateLayer(message.id);
   return schedule(async () => {
     if (message.type === 'ready') {
-      loadEditedLayers();
       await readSelection();
-      return;
-    }
-    if (message.type === 'edited-layers') {
-      if (pendingChanges.size) checkpoint();
-      else postEditedLayers();
       return;
     }
     if (message.session !== session || !sameSelection()) return;
