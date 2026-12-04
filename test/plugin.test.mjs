@@ -1,0 +1,198 @@
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import vm from 'node:vm';
+import { build } from 'esbuild';
+import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
+import { previewColor } from '../src/protocol.ts';
+
+const compiled = await build({
+  entryPoints: ['src/main.ts'],
+  bundle: true,
+  format: 'iife',
+  write: false,
+});
+
+function solid(hex, options = {}) {
+  return { type: 'SOLID', color: parseHex(hex), ...options };
+}
+
+function shape(id, fills, options = {}) {
+  return { id, visible: true, locked: false, fills, fillStyleId: '', ...options };
+}
+
+const mixed = Symbol('mixed');
+
+function runPlugin(selection) {
+  const messages = [];
+  const events = new Map();
+  const currentPage = { id: 'page', selection };
+  const ui = {
+    postMessage: message => messages.push(JSON.parse(JSON.stringify(message))),
+  };
+  let undoSteps = 0;
+  const figma = {
+    currentPage, ui, mixed,
+    on: (event, handler) => events.set(event, handler),
+    showUI() {},
+    commitUndo() { undoSteps++; },
+    loadFontAsync: () => Promise.resolve(),
+  };
+  vm.runInNewContext(compiled.outputFiles[0].text, { figma, __html__: '' });
+  ui.onmessage({ type: 'ready' });
+
+  return {
+    get message() { return messages.at(-1); },
+    get undoSteps() { return undoSteps; },
+    send(type, edit, session) {
+      ui.onmessage({ type, edit, session: session ?? messages.at(-1)?.session });
+    },
+    select(nodes) {
+      currentPage.selection = nodes;
+      events.get('selectionchange')();
+    },
+  };
+}
+
+function edit(changes = {}, targets = {}) {
+  return { adjustments: { ...neutral, ...changes }, targets };
+}
+
+test('HEX, HSB, RGB and HSL round-trip representative colors', () => {
+  for (const hex of ['#000000', '#FFFFFF', '#7F7F7F', '#00FF00', '#316AC7', '#E92875']) {
+    const rgb = parseHex(hex);
+    for (const format of ['HEX', 'HSB', 'RGB', 'HSL']) {
+      assert.equal(toHex(parseColor(formatColor(rgb, format), format)), hex, format);
+    }
+  }
+  assert.deepEqual(parseHex('abc'), parseHex('#AABBCC'));
+  assert.equal(parseHex('#AABBCCDD'), null);
+  assert.equal(parseColor(['-1', '100', '100'], 'HSB'), null);
+  assert.equal(parseColor(['', '100', '100'], 'RGB'), null);
+});
+
+test('the six adjustments produce distinct, bounded changes', () => {
+  const color = parseHex('#9E4C28');
+  assert.deepEqual(adjustColor(color, neutral), color);
+  const results = new Set();
+  for (const [key, value] of Object.entries({
+    hue: 50, saturation: 25, lightness: 25, brightness: 25, contrast: 25, exposure: 1,
+  })) {
+    const result = adjustColor(color, { ...neutral, [key]: value });
+    assert.ok(!sameColor(result, color));
+    assert.ok(Object.values(result).every(channel => channel >= 0 && channel <= 1));
+    results.add(toHex(result));
+  }
+  assert.equal(results.size, 6);
+  assert.equal(toHex(adjustColor(color, { ...neutral, contrast: -100 })), '#808080');
+});
+
+test('the exact color is anchored to the current adjustment settings', () => {
+  const original = parseHex('#E41D54');
+  const color = parseHex('#2167FC');
+  const anchor = { ...neutral, hue: 52, exposure: 1 };
+  const targets = { '#E41D54': { color, anchor } };
+  assert.deepEqual(previewColor(original, '#E41D54', { adjustments: anchor, targets }), color);
+  assert.ok(!sameColor(previewColor(original, '#E41D54', edit({ ...anchor, brightness: 8 }, targets)), color));
+});
+
+test('preview recolors fills, strokes and gradient stops without losing paint metadata', () => {
+  const linkedColor = solid('#101010', { boundVariables: { color: { type: 'VARIABLE_ALIAS', id: 'token' } } });
+  const hiddenColor = solid('#202020', { visible: false });
+  const image = { type: 'IMAGE', imageHash: 'image', scaleMode: 'FILL' };
+  const gradient = {
+    type: 'GRADIENT_LINEAR',
+    gradientTransform: [[1, 0, 0], [0, 1, 0]],
+    gradientStops: [
+      { position: 0, color: { ...parseHex('#FF0000'), a: 0.4 } },
+      { position: 1, color: { ...parseHex('#00FF00'), a: 1 }, boundVariables: linkedColor.boundVariables },
+    ],
+  };
+  const original = [solid('#FF0000', { opacity: 0.5 }), linkedColor, hiddenColor, image, gradient];
+  const child = shape('child', original, { strokes: [solid('#FF0000')], strokeStyleId: '' });
+  const linkedShape = shape('style', [solid('#E040B0')], { fillStyleId: 'style-id' });
+  const group = { id: 'group', visible: true, children: [child, linkedShape] };
+  const plugin = runPlugin([group, child]);
+  assert.deepEqual(plugin.message.swatches.map(({ id, count }) => [id, count]), [['#FF0000', 3]]);
+  assert.equal(plugin.message.protectedCount, 3);
+
+  plugin.send('preview', edit({ hue: 120 }));
+  assert.equal(toHex(child.fills[0].color), '#00FF00');
+  assert.equal(toHex(child.strokes[0].color), '#00FF00');
+  assert.equal(child.fills[0].opacity, 0.5);
+  assert.equal(child.fills[1], linkedColor);
+  assert.equal(child.fills[2], hiddenColor);
+  assert.equal(child.fills[3], image);
+  assert.equal(child.fills[4].gradientTransform, gradient.gradientTransform);
+  assert.equal(child.fills[4].gradientStops[0].color.a, 0.4);
+  assert.equal(child.fills[4].gradientStops[1], gradient.gradientStops[1]);
+  assert.equal(toHex(linkedShape.fills[0].color), '#E040B0');
+
+  plugin.send('preview', edit({ hue: 240 }));
+  assert.equal(toHex(child.fills[0].color), '#0000FF');
+  plugin.send('reset');
+  assert.equal(child.fills, original);
+  assert.equal(toHex(child.strokes[0].color), '#FF0000');
+  assert.equal(plugin.undoSteps, 0);
+});
+
+test('apply sets a new baseline and a selection switch rejects stale UI edits', () => {
+  const first = shape('first', [solid('#FF0000')]);
+  const second = shape('second', [solid('#12ABDE')]);
+  const plugin = runPlugin([first]);
+
+  const firstSession = plugin.message.session;
+  plugin.send('apply', edit({ hue: 120 }));
+  assert.equal(plugin.undoSteps, 1);
+  assert.equal(plugin.message.swatches[0].id, '#00FF00');
+
+  const secondSession = plugin.message.session;
+  plugin.send('preview', edit({ hue: 120 }));
+  plugin.select([second]);
+  assert.equal(toHex(first.fills[0].color), '#0000FF');
+  assert.equal(plugin.undoSteps, 2);
+  for (const id of [firstSession, secondSession]) plugin.send('preview', edit({ brightness: 100 }), id);
+  assert.equal(toHex(second.fills[0].color), '#12ABDE');
+  assert.equal(plugin.message.swatches[0].id, '#12ABDE');
+});
+
+test('reset does not replace an external paint change', () => {
+  const first = shape('first', [solid('#FF0000')]);
+  const plugin = runPlugin([first]);
+  plugin.send('preview', edit({ hue: 120 }));
+  first.fills = [solid('#123456')];
+  plugin.send('reset');
+  assert.equal(toHex(first.fills[0].color), '#123456');
+});
+
+test('mixed text changes only editable runs and skips stale text ranges', async () => {
+  const textPaints = [[solid('#FF0000')], [solid('#00FF00')]];
+  const text = shape('text', mixed, {
+    type: 'TEXT',
+    characters: 'AB',
+    fillStyleId: mixed,
+    getStyledTextSegments: () => textPaints.map((fills, start) => ({
+      fills, fillStyleId: start ? 'text-color-style' : '', start, end: start + 1,
+    })),
+    getRangeFills: start => textPaints[start],
+    getRangeFillStyleId: start => start ? 'text-color-style' : '',
+    setRangeFills: (start, _end, paints) => { textPaints[start] = paints; },
+    getRangeAllFontNames: () => [{ family: 'Inter', style: 'Regular' }],
+  });
+  const plugin = runPlugin([text]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(plugin.message.protectedCount, 1);
+  assert.deepEqual(plugin.message.swatches.map(({ id }) => id), ['#FF0000']);
+  plugin.send('preview', edit({ hue: 240 }));
+  assert.equal(toHex(textPaints[0][0].color), '#0000FF');
+  assert.equal(toHex(textPaints[1][0].color), '#00FF00');
+  text.characters = 'CB';
+  plugin.send('reset');
+  assert.equal(toHex(textPaints[0][0].color), '#0000FF');
+});
+
+test('manifest uses local outputs and forbids network access', async () => {
+  const manifest = JSON.parse(await readFile('manifest.json', 'utf8'));
+  assert.equal(manifest.documentAccess, 'dynamic-page');
+  assert.deepEqual(manifest.networkAccess.allowedDomains, ['none']);
+});

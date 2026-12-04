@@ -1,0 +1,10 @@
+{
+  "name": "Hue Shift · 色彩调整",
+  "id": "1578986315037696001",
+  "api": "1.0.0",
+  "main": "dist/code.js",
+  "ui": "dist/ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "networkAccess": { "allowedDomains": ["none"] }
+}

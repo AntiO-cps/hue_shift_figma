@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hue Shift</title>
+  <!-- styles -->
+</head>
+<body>
+  <main class="panel">
+    <header class="status-bar">
+      <span class="selection-status" id="selection-status" aria-live="polite">正在读取选区</span>
+      <span class="live" id="live" hidden>实时预览</span>
+    </header>
+
+    <div class="workspace">
+      <section class="palette" aria-label="选区颜色">
+        <div class="wheel-stage">
+          <div class="wheel" id="wheel" aria-label="色相与饱和度色轮">
+            <div class="wheel-disc"></div>
+            <div class="wheel-grid"></div>
+            <div class="wheel-center"></div>
+            <div class="needle" id="needle" hidden></div>
+            <div class="wheel-markers" id="markers"></div>
+          </div>
+          <span class="axis axis-top" aria-hidden="true">0°</span>
+          <span class="axis axis-right" aria-hidden="true">90°</span>
+          <span class="axis axis-bottom" aria-hidden="true">180°</span>
+          <span class="axis axis-left" aria-hidden="true">270°</span>
+        </div>
+        <div class="palette-bar">
+          <div class="swatches" id="swatches" aria-label="选区色板"></div>
+          <button type="button" class="hex-button" id="open-editor" title="编辑色值" disabled>
+            <span class="hex-text" id="current-hex">—</span>
+            <span class="edit-icon" aria-hidden="true"></span>
+          </button>
+        </div>
+        <div class="notice" id="notice" role="status" hidden></div>
+      </section>
+
+      <form class="adjustments" id="adjustments">
+        <fieldset id="color-controls" disabled><legend>颜色</legend></fieldset>
+        <fieldset id="tone-controls" disabled><legend>色调</legend></fieldset>
+      </form>
+    </div>
+
+    <footer class="actions">
+      <button type="button" class="reset-button" id="reset" disabled>重置</button>
+      <button type="button" class="apply-button" id="apply" disabled>应用</button>
+    </footer>
+  </main>
+
+  <dialog id="color-editor" aria-labelledby="editor-title">
+    <form id="editor-form">
+      <header class="editor-header">
+        <div class="editor-preview" id="editor-preview" aria-hidden="true"></div>
+        <h2 id="editor-title">设置色值</h2>
+        <select id="format" aria-label="色值格式">
+          <option>HEX</option>
+          <option>HSB</option>
+          <option>RGB</option>
+          <option>HSL</option>
+        </select>
+      </header>
+      <div class="editor-fields" id="editor-fields"></div>
+      <p class="editor-error" id="editor-error" role="status"></p>
+      <footer class="editor-actions">
+        <button type="button" class="reset-button" id="cancel-editor">取消</button>
+        <button type="submit" class="apply-button" id="confirm-editor">确定</button>
+      </footer>
+    </form>
+  </dialog>
+  <!-- script -->
+</body>
+</html>

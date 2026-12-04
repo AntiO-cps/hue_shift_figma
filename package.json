@@ -1,0 +1,19 @@
+{
+  "name": "hue-shift-figma",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --test"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "devDependencies": {
+    "@figma/plugin-typings": "1.143.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}
