@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { previewColor } from '../src/protocol.ts';
-import { moveLinked, project, swatchPosition, unproject } from '../src/wheel.ts';
+import { moveLinked, project, swatchState, unproject, wheelColors } from '../src/wheel.ts';
 
 const compiled = await build({
   entryPoints: ['src/main.ts'],
@@ -202,31 +202,44 @@ test('undo remains usable after changing selection and preserves manual changes'
   assert.equal(toHex(first.fills[0].color), '#332211');
 });
 
-test('the three views map hue and their active axis in both directions', () => {
+test('both circular modes keep hue as the angle and use distinct radial channels', () => {
   const position = { h: 270, s: 0.25, level: 0.75 };
-  assert.deepEqual(project(position, 'saturation'), { x: 0.75, y: 0.75 });
-  assert.deepEqual(project(position, 'lightness'), { x: 0.75, y: 0.25 });
-  for (const mode of ['wheel', 'saturation', 'lightness']) {
+  assert.equal(project(position, 'saturation').x, 0.375);
+  assert.equal(project(position, 'brightness').x, 0.125);
+  for (const mode of ['saturation', 'brightness']) {
     const result = unproject(project(position, mode), position, mode);
     for (const key of Object.keys(position)) assert.ok(Math.abs(result[key] - position[key]) < 0.000001);
   }
-  assert.equal(unproject({ x: 0.4, y: 0 }, position, 'lightness').level, 1);
+  assert.deepEqual(unproject({ x: 0.5, y: 0.5 }, position, 'brightness'), { ...position, level: 0 });
+  assert.deepEqual(unproject({ x: 2, y: 0.5 }, position, 'saturation'), { ...position, h: 90, s: 1 });
 });
 
-test('locked drags apply shared hue and saturation deltas without shifting other lightness values', () => {
+test('the saturation wheel follows brightness and the brightness wheel follows saturation', () => {
+  const position = { h: 45, s: 0.25, level: 0.75 };
+  const saturation = wheelColors(position, 'saturation');
+  assert.equal(saturation.center, '#BFBFBF');
+  assert.equal(saturation.rim[0], '#BF0000');
+  assert.equal(wheelColors({ ...position, level: 0.25 }, 'saturation').rim[0], '#400000');
+
+  const brightness = wheelColors(position, 'brightness');
+  assert.equal(brightness.center, '#000000');
+  assert.equal(brightness.rim[0], '#FFBFBF');
+  assert.equal(wheelColors({ ...position, s: 1 }, 'brightness').rim[0], '#FF0000');
+});
+
+test('linked moves share hue and saturation but keep each follower’s brightness', () => {
   const source = { h: 355, s: 0.25, level: 0.6 };
   const destination = { h: 5, s: 0.75, level: 0.9 };
   const follower = { h: 200, s: 0.25, level: 0.4 };
-  assert.deepEqual(moveLinked(source, destination, follower, 'wheel'), { h: 210, s: 0.75, level: 0.4 });
   assert.deepEqual(moveLinked(source, destination, follower, 'saturation'), { h: 210, s: 0.75, level: 0.4 });
-  assert.deepEqual(moveLinked(source, destination, follower, 'lightness'), { h: 210, s: 0.25, level: 0.4 });
+  assert.deepEqual(moveLinked(source, destination, follower, 'brightness'), { h: 210, s: 0.25, level: 0.4 });
 });
 
-test('black and white retain the hue and saturation chosen through the wheel', () => {
+test('black retains hue and saturation so raising its brightness can reveal the chosen color', () => {
   const swatch = { id: '#000000', color: parseHex('#000000'), count: 1 };
   const position = { h: 120, s: 0.5, level: 0 };
   const target = { color: swatch.color, anchor: neutral, position };
-  assert.deepEqual(swatchPosition(swatch, edit({}, { [swatch.id]: target })), position);
+  assert.deepEqual(swatchState(swatch, edit({}, { [swatch.id]: target })).position, position);
   const lit = previewColor(swatch.color, swatch.id, edit({ lightness: 50 }, { [swatch.id]: target }));
   assert.equal(toHex(lit), '#40BF40');
 });

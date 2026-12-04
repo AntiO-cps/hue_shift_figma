@@ -26,7 +26,7 @@ const [template, styles, script] = await Promise.all([
     target: 'es2017',
     outfile: 'dist/code.js',
   }),
-  copyFile('src/fonts/OFL-Manrope.txt', 'dist/OFL-Manrope.txt'),
+  copyFile('src/fonts/OFL-Plus-Jakarta-Sans.txt', 'dist/OFL-Plus-Jakarta-Sans.txt'),
   copyFile('src/fonts/OFL-JetBrains-Mono.txt', 'dist/OFL-JetBrains-Mono.txt'),
 ]);
 

@@ -10,9 +10,8 @@
   <main class="panel">
     <header class="toolbar">
       <div class="modes" role="group" aria-label="Color view">
-        <button type="button" value="wheel" aria-pressed="true">Wheel</button>
-        <button type="button" value="saturation" aria-pressed="false">Saturation</button>
-        <button type="button" value="lightness" aria-pressed="false">Lightness</button>
+        <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
+        <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
       </div>
       <button type="button" class="icon-button" id="lock" aria-label="Link hue and saturation" aria-pressed="false" title="Link hue and saturation">
         <span class="lock-icon" aria-hidden="true"></span>
@@ -24,7 +23,7 @@
 
     <div class="workspace">
       <section class="palette" aria-label="Selection colors">
-        <div class="wheel-stage" id="wheel-stage" data-mode="wheel">
+        <div class="wheel-stage">
           <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
             <div class="wheel-disc"></div>
             <div class="wheel-grid"></div>
@@ -36,8 +35,6 @@
           <span class="axis axis-right" aria-hidden="true">90°</span>
           <span class="axis axis-bottom" aria-hidden="true">180°</span>
           <span class="axis axis-left" aria-hidden="true">270°</span>
-          <div class="plot-axis" aria-hidden="true"><span>100</span><span>50</span><span>0</span></div>
-          <div class="plot-hue" aria-hidden="true"><span>0°</span><span>180°</span><span>360°</span></div>
         </div>
         <div class="palette-bar">
           <span class="empty" id="empty" role="status">Select a layer</span>

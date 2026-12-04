@@ -1,7 +1,11 @@
 import { adjustColor, type Adjustments, type Color, type HueColor } from './color.ts';
 
 export type Swatch = { id: string; color: Color; count: number };
-export type Target = { color: Color; anchor: Adjustments; position?: HueColor };
+export type Target = {
+  color: Color;
+  anchor: Adjustments;
+  position?: HueColor; // HSB coordinates preserve the wheel position of achromatic colors.
+};
 export type Edit = { adjustments: Adjustments; targets: Record<string, Target> };
 
 export type UIMessage =

@@ -85,7 +85,7 @@ export function adjustColor(
   color: Color,
   adjustment: Adjustments,
   anchor: Adjustments = neutral,
-  position?: HueColor,
+  hsbPosition?: HueColor,
 ): Color {
   const hue = adjustment.hue - anchor.hue;
   const saturation = adjustment.saturation - anchor.saturation;
@@ -96,7 +96,11 @@ export function adjustColor(
 
   let result = color;
   if (hue || saturation || lightness) {
-    const hsl = position ?? fromRgb(color, 'HSL');
+    const hsl = fromRgb(color, 'HSL');
+    if (hsbPosition && !hsl.s) {
+      hsl.h = hsbPosition.h;
+      if (!hsl.level) hsl.s = hsbPosition.s;
+    }
     result = toRgb(shiftHsl(hsl, hue, saturation, lightness), 'HSL');
   }
 

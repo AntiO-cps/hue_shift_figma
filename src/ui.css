@@ -1,6 +1,6 @@
 @font-face {
-  font-family: Manrope;
-  src: url("./fonts/manrope.woff2") format("woff2");
+  font-family: "Plus Jakarta Sans";
+  src: url("./fonts/plus-jakarta-sans.woff2") format("woff2");
   font-style: normal;
   font-weight: 200 800;
   font-display: swap;
@@ -25,7 +25,7 @@
   --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
   --recess-shadow: inset 2px 3px 7px #0e101778, inset -1px -1px 2px #8995b114;
   --raised-shadow: 0 3px 7px #0d101760, inset 0 1px #b0c0e019;
-  font: 12px/1.4 Manrope, -apple-system, BlinkMacSystemFont, sans-serif;
+  font: 12px/1.4 "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
   color: var(--text);
   background: var(--base);
 }
@@ -67,7 +67,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   min-width: 0;
   flex: 1;
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   border: 1px solid #141820;
   border-radius: 10px;
   background: var(--recess);
@@ -80,8 +80,12 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
-  font-weight: 550;
   white-space: nowrap;
+}
+.modes button, .control label, .editor-header h2, .editor-header select, .editor-fields label {
+  font-variant-caps: all-small-caps;
+  font-weight: 650;
+  letter-spacing: .035em;
 }
 .modes button:hover { color: var(--text); }
 .modes button[aria-pressed="true"] {
@@ -168,15 +172,6 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   place-items: center;
 }
 .wheel {
-  --wheel-lightness: 50%;
-  --plot-saturation: 100%;
-  --neutral-color: hsl(0 0% var(--wheel-lightness));
-  --hue-0: hsl(0 100% var(--wheel-lightness));
-  --hue-60: hsl(60 100% var(--wheel-lightness));
-  --hue-120: hsl(120 100% var(--wheel-lightness));
-  --hue-180: hsl(180 100% var(--wheel-lightness));
-  --hue-240: hsl(240 100% var(--wheel-lightness));
-  --hue-300: hsl(300 100% var(--wheel-lightness));
   width: min(226px, calc(100% - 56px));
   aspect-ratio: 1;
   border-radius: 50%;
@@ -188,8 +183,8 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .wheel-disc, .wheel-grid, .wheel-markers { position: absolute; inset: 0; border-radius: inherit; }
 .wheel-disc {
   background:
-    radial-gradient(circle closest-side, var(--neutral-color), transparent),
-    conic-gradient(var(--hue-0), var(--hue-60), var(--hue-120), var(--hue-180), var(--hue-240), var(--hue-300), var(--hue-0));
+    radial-gradient(circle closest-side, var(--wheel-center), transparent),
+    conic-gradient(var(--wheel-rim));
   box-shadow: inset 0 0 0 1px #ffffff50;
 }
 .wheel-grid {
@@ -243,7 +238,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .marker:focus-visible { z-index: 2; }
 .wheel[data-empty] .wheel-disc, .wheel[data-empty] .wheel-grid { opacity: .37; }
 
-.axis, .plot-axis, .plot-hue {
+.axis {
   position: absolute;
   font: 9px/1 var(--mono);
   color: var(--muted);
@@ -254,51 +249,6 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .axis-right, .axis-left { top: 50%; transform: translateY(-50%); }
 .axis-right { right: max(0px, calc((100% - 296px) / 2)); }
 .axis-left { left: max(0px, calc((100% - 296px) / 2)); }
-.plot-axis, .plot-hue { display: none; }
-
-.wheel-stage:not([data-mode="wheel"]) .wheel {
-  width: calc(100% - 44px);
-  height: 207px;
-  margin-left: 14px;
-  border-radius: 9px;
-}
-.wheel-stage:not([data-mode="wheel"]) :is(.axis, .wheel-center) { display: none; }
-.wheel-stage:not([data-mode="wheel"]) .wheel-grid {
-  background:
-    repeating-linear-gradient(90deg, transparent 0 calc(16.667% - 1px), #161f2d48 calc(16.667% - 1px) 16.667%),
-    repeating-linear-gradient(0deg, transparent 0 calc(25% - 1px), #161f2d48 calc(25% - 1px) 25%);
-}
-.wheel-stage:not([data-mode="wheel"]) .plot-axis {
-  display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: end;
-  left: 7px;
-  width: 18px;
-  height: 216px;
-}
-.wheel-stage:not([data-mode="wheel"]) .plot-hue {
-  display: flex;
-  justify-content: space-between;
-  left: 29px;
-  right: 15px;
-  bottom: 5px;
-}
-.wheel-stage[data-mode="saturation"] .wheel-disc {
-  background:
-    linear-gradient(0deg, var(--neutral-color), transparent),
-    linear-gradient(90deg, var(--hue-0), var(--hue-60), var(--hue-120), var(--hue-180), var(--hue-240), var(--hue-300), var(--hue-0));
-}
-.wheel-stage[data-mode="lightness"] .wheel-disc {
-  background:
-    linear-gradient(180deg, #fff, transparent 50%, #000),
-    linear-gradient(90deg,
-      hsl(0 var(--plot-saturation) 50%), hsl(60 var(--plot-saturation) 50%),
-      hsl(120 var(--plot-saturation) 50%), hsl(180 var(--plot-saturation) 50%),
-      hsl(240 var(--plot-saturation) 50%), hsl(300 var(--plot-saturation) 50%),
-      hsl(0 var(--plot-saturation) 50%));
-}
-
 .palette-bar {
   display: flex;
   align-items: center;
@@ -365,11 +315,11 @@ fieldset {
 .control {
   min-height: 30px;
   display: grid;
-  grid-template-columns: 64px minmax(36px, 1fr) 55px;
+  grid-template-columns: 69px minmax(36px, 1fr) 55px;
   align-items: center;
   gap: 8px;
 }
-.control label { white-space: nowrap; color: #d8deea; }
+.control label { white-space: nowrap; color: #d8deea; font-size: 13px; }
 .control input[type="range"] {
   appearance: none;
   display: block;
@@ -441,7 +391,7 @@ dialog {
 }
 dialog::backdrop { background: #10131bb5; }
 .editor-header { display: flex; align-items: center; gap: 8px; }
-.editor-header h2 { flex: 1; margin: 0; font-size: 13px; font-weight: 650; }
+.editor-header h2 { flex: 1; margin: 0; font-size: 13px; }
 .editor-preview { width: 23px; height: 23px; border: 1px solid #ffffff53; border-radius: 5px; }
 .editor-header select, .editor-fields input {
   min-height: 32px;

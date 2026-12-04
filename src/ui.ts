@@ -3,14 +3,13 @@ import {
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { previewColor, type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
-import { moveLinked, project, swatchPosition, unproject, type WheelMode } from './wheel.ts';
+import { moveLinked, project, swatchState, unproject, wheelColors, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
 }
 
 const wheel = element('wheel');
-const stage = element('wheel-stage');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
 const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
@@ -36,7 +35,7 @@ let adjustments: Adjustments = { ...neutral };
 let targets: Record<string, Target> = {};
 let frame = 0;
 let hasOriginals = false;
-let mode: WheelMode = 'wheel';
+let mode: WheelMode = 'saturation';
 let locked = false;
 let validDraft = true;
 
@@ -89,11 +88,12 @@ function loadEdit(value?: Edit) {
 
 function render() {
   const currentEdit = edit();
-  for (const { id, color, count } of swatches) {
-    const current = previewColor(color, id, currentEdit);
-    const position = swatchPosition({ id, color, count }, currentEdit);
+  let activePosition = { h: 0, s: 0.75, level: 0.84 };
+  for (const source of swatches) {
+    const { id, count } = source;
+    const { color, position } = swatchState(source, currentEdit);
     const { x, y } = project(position, mode);
-    const hex = toHex(current);
+    const hex = toHex(color);
     const { marker, swatch } = paintUI.get(id)!;
     const selected = id === active;
 
@@ -109,16 +109,19 @@ function render() {
     }
     if (selected) {
       currentHex.textContent = hex;
-      wheel.style.setProperty('--wheel-lightness', `${position.level * 100}%`);
-      wheel.style.setProperty('--plot-saturation', `${position.s * 100}%`);
-      needle.style.width = `${position.s * 50}%`;
+      activePosition = position;
+      needle.style.width = `${Math.hypot(x - 0.5, y - 0.5) * 100}%`;
       needle.style.transform = `rotate(${position.h - 90}deg)`;
     }
   }
 
+  const colors = wheelColors(activePosition, mode);
+  wheel.style.setProperty('--wheel-center', colors.center);
+  wheel.style.setProperty('--wheel-rim', colors.rim.join(', '));
+
   const available = swatches.length > 0;
   wheel.toggleAttribute('data-empty', !available);
-  needle.hidden = !available || mode !== 'wheel';
+  needle.hidden = !available;
   empty.hidden = available;
   swatchesBar.hidden = !available;
   editorButton.hidden = !available;
@@ -126,10 +129,6 @@ function render() {
   element<HTMLFieldSetElement>('tone-controls').disabled = !available;
   resetButton.disabled = !available || !hasOriginals &&
     !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
-  if (!available) {
-    wheel.style.removeProperty('--wheel-lightness');
-    wheel.style.removeProperty('--plot-saturation');
-  }
 
   for (const [key, { range, input }] of ranges) {
     const value = adjustments[key];
@@ -163,9 +162,7 @@ function activeColor(id = active): Color | undefined {
 for (const button of modes) {
   button.addEventListener('click', () => {
     mode = button.value as WheelMode;
-    stage.dataset.mode = mode;
-    wheel.setAttribute('aria-label', mode === 'wheel' ? 'Hue and saturation wheel'
-      : mode === 'saturation' ? 'Horizontal hue, vertical saturation' : 'Horizontal hue, vertical lightness');
+    wheel.setAttribute('aria-label', mode === 'saturation' ? 'Hue and saturation wheel' : 'Hue and HSB brightness wheel');
     for (const tab of modes) tab.setAttribute('aria-pressed', String(button === tab));
     render();
   });
@@ -179,7 +176,7 @@ function beginMovement(): Movement {
   const current = edit();
   const affected = locked ? swatches : swatches.filter(swatch => swatch.id === active);
   return {
-    positions: new Map(affected.map(swatch => [swatch.id, swatchPosition(swatch, current)])),
+    positions: new Map(affected.map(swatch => [swatch.id, swatchState(swatch, current).position])),
     previous: { ...targets },
     mode,
   };
@@ -196,7 +193,7 @@ function move(destination: HueColor, movement: Movement) {
       if (movement.previous[id]) targets[id] = movement.previous[id];
       else delete targets[id];
     } else {
-      targets[id] = { color: toRgb(position, 'HSL'), anchor: { ...adjustments }, position };
+      targets[id] = { color: toRgb(position, 'HSB'), anchor: { ...adjustments }, position };
     }
   }
   render();
@@ -291,7 +288,7 @@ function fillPalette() {
         const destination = { ...position };
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
           destination.h = wrapHue(position.h + delta);
-        } else if (mode === 'lightness') {
+        } else if (mode === 'brightness') {
           destination.level = clamp(position.level + delta / 100);
         } else {
           destination.s = clamp(position.s + delta / 100);
