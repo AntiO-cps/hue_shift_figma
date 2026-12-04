@@ -13,14 +13,14 @@ export function swatchState({ id, color: original }: Swatch, edit: Edit) {
   const position = fromRgb(color, 'HSB');
   const target = edit.targets[id];
 
-  if (target?.position && !position.s) {
-    const remembered = shiftHsl(
-      target.position,
-      edit.adjustments.hue - target.anchor.hue,
-      edit.adjustments.saturation - target.anchor.saturation,
-    );
-    position.h = remembered.h;
-    if (!position.level) position.s = remembered.s;
+  if (target?.position) {
+    const hueDelta = edit.adjustments.hue - target.anchor.hue;
+    if (!position.s) {
+      const remembered = shiftHsl(target.position, hueDelta, edit.adjustments.saturation - target.anchor.saturation);
+      position.h = remembered.h;
+      if (!position.level) position.s = remembered.s;
+    }
+    if (target.position.h === 360 && !wrapHue(hueDelta)) position.h = 360;
   }
   return { color, position };
 }
@@ -35,7 +35,7 @@ export function wheelColors(position: HueColor, mode: WheelMode) {
 }
 
 export function project(position: HueColor, mode: WheelMode): Point {
-  const angle = position.h * Math.PI / 180;
+  const angle = wrapHue(position.h) * Math.PI / 180;
   const radius = mode === 'saturation' ? position.s : position.level;
   return {
     x: (1 + Math.sin(angle) * radius) / 2,
@@ -47,15 +47,18 @@ export function unproject({ x, y }: Point, from: HueColor, mode: WheelMode): Hue
   const dx = (x - 0.5) * 2;
   const dy = (0.5 - y) * 2;
   const radius = clamp(Math.hypot(dx, dy));
-  const h = radius ? wrapHue(Math.atan2(dx, dy) * 180 / Math.PI) : from.h;
+  const angle = wrapHue(Math.atan2(dx, dy) * 180 / Math.PI);
+  const atFullTurn = from.h === 360 && (angle < 0.000001 || angle > 359.999999);
+  const h = !radius || atFullTurn ? from.h : angle;
   return mode === 'saturation' ? { ...from, h, s: radius } : { ...from, h, level: radius };
 }
 
 export function moveLinked(
   source: HueColor, destination: HueColor, follower: HueColor, mode: WheelMode,
 ): HueColor {
+  const hueDelta = wrapHue(destination.h - source.h);
   return {
-    h: wrapHue(follower.h + destination.h - source.h),
+    h: hueDelta ? wrapHue(follower.h + hueDelta) : follower.h,
     s: mode === 'saturation' ? clamp(follower.s + destination.s - source.s) : follower.s,
     level: mode === 'brightness' ? clamp(follower.level + destination.level - source.level) : follower.level,
   };

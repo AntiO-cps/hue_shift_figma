@@ -1,8 +1,8 @@
 import {
-  clamp, controls, formatColor, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
+  adjustColor, clamp, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
-import { previewColor, type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
+import { type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
@@ -12,7 +12,9 @@ function element<T extends HTMLElement>(id: string): T {
 const wheel = element('wheel');
 const wheelDisc = element('wheel-disc');
 const wheelFade = element('wheel-fade');
+const toneChannels = document.querySelectorAll('#wheel-tone feComponentTransfer > *');
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const modesGroup = element('modes');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
 const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
@@ -25,7 +27,7 @@ const editorButton = element<HTMLButtonElement>('open-editor');
 const currentHex = element('current-hex');
 const editor = element<HTMLDialogElement>('color-editor');
 const editorFields = element('editor-fields');
-const editorPreview = element('editor-preview');
+const editorPicker = element<HTMLInputElement>('editor-picker');
 const editorError = element('editor-error');
 const selector = element<HTMLSelectElement>('format');
 
@@ -47,9 +49,13 @@ let targets: Record<string, Target> = {};
 let frame = 0;
 let hasOriginals = false;
 let mode: WheelMode = 'saturation';
-let locked = false;
+let locked = true;
+let shiftHeld = false;
+let sliderCheckpoint = 0;
+let pendingSlider = '';
 let validDraft = true;
 let wheelAnimation: Animation | undefined;
+let toneSignature = '';
 
 type Movement = {
   positions: Map<string, HueColor>;
@@ -57,7 +63,14 @@ type Movement = {
   mode: WheelMode;
   linked: boolean;
 };
-let colorDraft: { id: string; initial: Color; color: Color; previous?: Target } | undefined;
+let colorDraft: {
+  id: string;
+  initial: Color;
+  color: Color;
+  initialFullHue: boolean;
+  fullHue: boolean;
+  previous?: Target;
+} | undefined;
 let drag: {
   pointer: number;
   x: number;
@@ -89,7 +102,14 @@ function clearPreviewRequest() {
   frame = 0;
 }
 
+function clearSliderCheckpoint() {
+  window.clearTimeout(sliderCheckpoint);
+  sliderCheckpoint = 0;
+  pendingSlider = '';
+}
+
 function checkpoint() {
+  clearSliderCheckpoint();
   clearPreviewRequest();
   send({ type: 'checkpoint', session, edit: edit() });
 }
@@ -99,8 +119,27 @@ function loadEdit(value?: Edit) {
   targets = value?.targets ?? {};
 }
 
+function renderWheelTone(tone: Adjustments) {
+  const { brightness, contrast, exposure } = tone;
+  const enabled = Boolean(brightness || contrast || exposure);
+  wheel.toggleAttribute('data-tone', enabled);
+  const signature = `${brightness}/${contrast}/${exposure}`;
+  if (!enabled || toneSignature === signature) return;
+
+  // The RGB channels use the same tone curve as the paint written to Figma.
+  const table = Array.from({ length: 256 }, (_, index) => {
+    const channel = index / 255;
+    return adjustColor({ r: channel, g: channel, b: channel }, tone).r.toFixed(6);
+  }).join(' ');
+  for (const curve of toneChannels) curve.setAttribute('tableValues', table);
+  toneSignature = signature;
+}
+
 function render() {
   const currentEdit = wheelEdit(edit());
+  const { brightness, contrast, exposure } = adjustments;
+  const tone = { ...neutral, brightness, contrast, exposure };
+  renderWheelTone(tone);
   let activePosition: HueColor | undefined;
   for (const source of swatches) {
     const { id, count } = source;
@@ -115,7 +154,7 @@ function render() {
     marker.tabIndex = selected ? 0 : -1;
 
     for (const button of [marker, swatch]) {
-      button.style.setProperty('--swatch', hex);
+      button.style.setProperty('--swatch', button === marker ? toHex(adjustColor(color, tone)) : hex);
       button.setAttribute('aria-pressed', String(selected));
       button.setAttribute('aria-label', `${hex}, ${count} occurrences`);
       button.title = `${hex} · Double-click to edit`;
@@ -155,15 +194,11 @@ function activate(id: string) {
   render();
 }
 
-function setTarget(id: string, color: Color) {
-  targets[id] = { color, anchor: wheelEdit(edit()).adjustments };
+function setTarget(id: string, color: Color, fullHue: boolean) {
+  const position = fullHue ? { ...fromRgb(color, 'HSB'), h: 360 } : undefined;
+  targets[id] = { color, anchor: wheelEdit(edit()).adjustments, position };
   render();
   requestPreview();
-}
-
-function activeColor(id = active): Color | undefined {
-  const item = swatches.find(swatch => swatch.id === id);
-  return item && previewColor(item.color, item.id, wheelEdit(edit()));
 }
 
 function stopWheelMotion() {
@@ -190,6 +225,7 @@ for (const button of modes) {
     stopWheelMotion();
     animateWheelMode();
     mode = button.value as WheelMode;
+    modesGroup.dataset.mode = mode;
     wheel.setAttribute('aria-label', mode === 'saturation' ? 'Hue and saturation wheel' : 'Hue and HSB brightness wheel');
     for (const tab of modes) tab.setAttribute('aria-pressed', String(button === tab));
     render();
@@ -197,7 +233,9 @@ for (const button of modes) {
 }
 
 function showLock() {
-  lock.setAttribute('aria-pressed', String(drag?.movement.linked ?? locked));
+  const wheelSliderFocused = document.activeElement?.matches('#color-controls input[type="range"]');
+  const linked = drag?.movement.linked ?? (locked || shiftHeld && wheelSliderFocused);
+  lock.setAttribute('aria-pressed', String(Boolean(linked)));
 }
 
 lock.addEventListener('click', () => {
@@ -225,14 +263,11 @@ function setDragLink(shiftHeld: boolean) {
   showLock();
 }
 
-function move(destination: HueColor, movement: Movement) {
-  const source = movement.positions.get(active);
-  if (!source) return;
+function updateMovement(movement: Movement, destination: (id: string, from: HueColor) => HueColor) {
   const anchor = wheelEdit(edit()).adjustments;
   for (const [id, from] of movement.positions) {
-    const position = id === active ? destination : moveLinked(source, destination, from, movement.mode);
-    const hue = Math.abs(wrapHue(position.h - from.h + 180) - 180);
-    if (hue < 0.000001 && Math.abs(position.s - from.s) < 0.000001 &&
+    const position = destination(id, from);
+    if (Math.abs(position.h - from.h) < 0.000001 && Math.abs(position.s - from.s) < 0.000001 &&
       Math.abs(position.level - from.level) < 0.000001) {
       if (movement.previous[id]) targets[id] = movement.previous[id];
       else delete targets[id];
@@ -242,6 +277,13 @@ function move(destination: HueColor, movement: Movement) {
   }
   render();
   requestPreview();
+}
+
+function move(destination: HueColor, movement: Movement) {
+  const source = movement.positions.get(active);
+  if (!source) return;
+  updateMovement(movement, (id, from) =>
+    id === active ? destination : moveLinked(source, destination, from, movement.mode));
 }
 
 function positionColor(event: PointerEvent) {
@@ -259,6 +301,7 @@ function positionColor(event: PointerEvent) {
 wheel.addEventListener('pointerdown', event => {
   const marker = (event.target as HTMLElement).closest<HTMLButtonElement>('.marker');
   if (event.button !== 0 || drag || !active) return;
+  if (pendingSlider) checkpoint();
   stopWheelMotion();
   if (marker?.dataset.id) activate(marker.dataset.id);
   const movement = beginMovement(locked !== event.shiftKey);
@@ -307,12 +350,19 @@ for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const
     if (drag?.pointer === event.pointerId) finishDrag();
   });
 }
-for (const type of ['keydown', 'keyup'] as const) {
+for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) {
   window.addEventListener(type, event => {
-    if (event.key === 'Shift') setDragLink(event.shiftKey);
-  });
+    if (shiftHeld === event.shiftKey) return;
+    shiftHeld = event.shiftKey;
+    setDragLink(shiftHeld);
+    showLock();
+  }, { capture: true });
 }
-window.addEventListener('blur', () => finishDrag());
+window.addEventListener('blur', () => {
+  finishDrag();
+  shiftHeld = false;
+  showLock();
+});
 
 function fillPalette() {
   paintUI.clear();
@@ -347,7 +397,8 @@ function fillPalette() {
         const delta = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? step : -step;
         const destination = { ...position };
         if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
-          destination.h = wrapHue(position.h + delta);
+          const nextHue = position.h + delta;
+          destination.h = nextHue === 360 ? 360 : wrapHue(nextHue);
         } else if (mode === 'brightness') {
           destination.level = clamp(position.level + delta / 100);
         } else {
@@ -367,8 +418,9 @@ function fillPalette() {
 function makeControl(
   id: string,
   config: { label: string; min: number; max: number; step: number; unit: string },
-  update: (value: number) => void,
-  commit = checkpoint,
+  update: (value: number, extend: boolean) => void,
+  reset: (extend: boolean) => void,
+  end = () => {},
 ): Control {
   const row = document.createElement('div');
   row.className = 'control';
@@ -382,6 +434,7 @@ function makeControl(
   range.min = String(config.min);
   range.max = String(config.max);
   range.step = String(config.step);
+  range.title = 'Double-click to reset';
 
   const readout = document.createElement('div');
   readout.className = 'readout';
@@ -396,14 +449,45 @@ function makeControl(
   readout.append(input, unit);
   row.append(label, range, readout);
 
-  range.addEventListener('input', () => update(range.valueAsNumber));
-  range.addEventListener('change', commit);
+  let pointerEdit = false;
+  range.addEventListener('pointerdown', () => {
+    if (pendingSlider && pendingSlider !== id) checkpoint();
+    pointerEdit = true;
+  });
+  range.addEventListener('keydown', () => {
+    if (pendingSlider) checkpoint();
+    pointerEdit = false;
+  });
+  range.addEventListener('focus', showLock);
+  range.addEventListener('blur', () => {
+    pointerEdit = false;
+    showLock();
+  });
+  range.addEventListener('input', () => update(range.valueAsNumber, shiftHeld));
+  range.addEventListener('change', () => {
+    end();
+    if (pointerEdit) {
+      clearSliderCheckpoint();
+      pendingSlider = id;
+      sliderCheckpoint = window.setTimeout(checkpoint, 500);
+    } else {
+      checkpoint();
+    }
+    pointerEdit = false;
+  });
+  range.addEventListener('dblclick', event => {
+    event.preventDefault();
+    end();
+    reset(event.shiftKey);
+    checkpoint();
+  });
   input.addEventListener('input', () => {
-    if (input.value && input.validity.valid) update(input.valueAsNumber);
+    if (input.value && input.validity.valid) update(input.valueAsNumber, false);
   });
   input.addEventListener('blur', () => {
     input.value = range.value;
-    commit();
+    end();
+    checkpoint();
   });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') input.blur();
@@ -414,10 +498,11 @@ function makeControl(
     setValue(value) {
       const { min, max } = config;
       const baseline = -min / (max - min) * 100;
-      const percent = (value - min) / (max - min) * 100;
-      range.value = String(Number(value.toFixed(1)));
+      const rounded = Number(value.toFixed(1));
+      const percent = (rounded - min) / (max - min) * 100;
+      range.value = String(rounded);
       range.setAttribute('aria-valuenow', range.value);
-      range.toggleAttribute('data-adjusted', value !== 0);
+      range.toggleAttribute('data-adjusted', rounded !== 0);
       range.style.setProperty('--track-origin', `${baseline}%`);
       range.style.setProperty('--fill-start', `${Math.min(baseline, percent)}%`);
       range.style.setProperty('--fill-end', `${Math.max(baseline, percent)}%`);
@@ -429,27 +514,33 @@ function makeControl(
 for (const key of ['h', 's', 'level'] as const) {
   let adjustment: { id: string; session: number; movement: Movement } | undefined;
   const config = wheelControls[key];
-  const control = makeControl(`wheel-${key}`, config, value => {
-    if (adjustment?.id !== active || adjustment.session !== session) {
-      adjustment = { id: active, session, movement: beginMovement(locked, key === 'level' ? 'brightness' : 'saturation') };
+  const movementMode = key === 'level' ? 'brightness' : 'saturation';
+  const control = makeControl(`wheel-${key}`, config, (value, extend) => {
+    const linked = locked || extend;
+    if (adjustment?.id !== active || adjustment.session !== session || adjustment.movement.linked !== linked) {
+      adjustment = { id: active, session, movement: beginMovement(linked, movementMode) };
     }
     const movement = adjustment.movement;
     const position = movement.positions.get(active);
-    if (position) move({ ...position, [key]: key === 'h' ? wrapHue(value) : value / 100 }, movement);
+    if (position) move({ ...position, [key]: key === 'h' ? value : value / 100 }, movement);
+  }, extend => {
+    const movement = beginMovement(locked || extend, movementMode);
+    const original = new Map(swatches.map(swatch => [swatch.id, fromRgb(swatch.color, 'HSB')]));
+    updateMovement(movement, (id, from) => ({ ...from, [key]: original.get(id)![key] }));
   }, () => {
     adjustment = undefined;
-    checkpoint();
   });
   wheelFields.set(key, control);
   element('color-controls').append(control.row);
 }
 for (const key of ['brightness', 'contrast', 'exposure'] as const) {
-  const control = makeControl(key, controls[key], value => {
+  const update = (value: number) => {
     if (adjustments[key] === value) return;
     adjustments[key] = value;
     render();
     requestPreview();
-  });
+  };
+  const control = makeControl(key, controls[key], update, () => update(0));
   toneFields.set(key, control);
   element('tone-controls').append(control.row);
 }
@@ -470,7 +561,7 @@ function fillEditor(color: Color, focus = false) {
   const format = selector.value as ColorFormat;
   const fields = fieldLabels[format];
   editorFields.replaceChildren();
-  const values = formatColor(color, format);
+  const values = editorValues(color, format);
   for (const [index, name] of fields.entries()) {
     const label = document.createElement('label');
     const input = document.createElement('input');
@@ -486,7 +577,7 @@ function fillEditor(color: Color, focus = false) {
 
   editorError.textContent = '';
   validDraft = true;
-  editorPreview.style.background = toHex(color);
+  editorPicker.value = toHex(color);
   if (focus) {
     const first = editorInputs()[0];
     first.focus();
@@ -494,12 +585,21 @@ function fillEditor(color: Color, focus = false) {
   }
 }
 
+function editorValues(color: Color, format: ColorFormat) {
+  const values = formatColor(color, format);
+  if (colorDraft?.fullHue && (format === 'HSB' || format === 'HSL')) values[0] = '360';
+  return values;
+}
+
 function openEditor(id: string) {
   if (editor.open) return;
-  const color = activeColor(id);
-  if (!color) return;
+  if (pendingSlider) checkpoint();
+  const source = swatches.find(swatch => swatch.id === id);
+  if (!source) return;
+  const { color, position } = swatchState(source, wheelEdit(edit()));
   activate(id);
-  colorDraft = { id, initial: color, color, previous: targets[id] };
+  const fullHue = position.h === 360;
+  colorDraft = { id, initial: color, color, initialFullHue: fullHue, fullHue, previous: targets[id] };
   editor.showModal();
   fillEditor(color, true);
 }
@@ -522,19 +622,31 @@ function cancelEditor() {
 selector.addEventListener('change', () => {
   if (colorDraft) fillEditor(colorDraft.color);
 });
-editorFields.addEventListener('input', () => {
+function applyDraftColor(color: Color | null, fullHue: boolean) {
   if (!colorDraft) return;
-  const format = selector.value as ColorFormat;
-  const values = editorInputs().map(input => input.value);
-  const color = parseColor(values, format);
   validDraft = color !== null;
   editorError.textContent = color ? '' : 'Enter a valid color.';
-  if (!color) return;
-  if (sameColor(color, colorDraft.color)) return;
+  if (!color || sameColor(color, colorDraft.color) && fullHue === colorDraft.fullHue) return;
+
   colorDraft.color = color;
-  editorPreview.style.background = toHex(color);
-  if (sameColor(color, colorDraft.initial)) restoreDraftTarget();
-  else setTarget(colorDraft.id, color);
+  colorDraft.fullHue = fullHue;
+  const hex = toHex(color).toLowerCase();
+  if (editorPicker.value !== hex) editorPicker.value = hex;
+  if (sameColor(color, colorDraft.initial) && fullHue === colorDraft.initialFullHue) restoreDraftTarget();
+  else setTarget(colorDraft.id, color, fullHue);
+}
+
+editorFields.addEventListener('input', () => {
+  const format = selector.value as ColorFormat;
+  const values = editorInputs().map(input => input.value);
+  applyDraftColor(parseColor(values, format), (format === 'HSB' || format === 'HSL') && Number(values[0]) === 360);
+});
+editorPicker.addEventListener('input', () => {
+  const color = parseColor([editorPicker.value], 'HEX');
+  if (!color || !colorDraft) return;
+  applyDraftColor(color, false);
+  const values = editorValues(color, selector.value as ColorFormat);
+  editorInputs().forEach((input, index) => { input.value = values[index]; });
 });
 editor.addEventListener('cancel', event => {
   event.preventDefault();
@@ -569,7 +681,7 @@ window.addEventListener('keydown', event => {
   event.preventDefault();
   event.stopPropagation();
   if (drag) finishDrag();
-  else if (frame) checkpoint();
+  else if (frame || sliderCheckpoint) checkpoint();
   send({ type: key === 'y' || event.shiftKey ? 'redo' : 'undo', session });
 }, { capture: true });
 
@@ -590,6 +702,7 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   if (message.type !== 'selection') return;
 
   clearPreviewRequest();
+  clearSliderCheckpoint();
   if (editor.open) editor.close();
   colorDraft = undefined;
   finishDrag(false);

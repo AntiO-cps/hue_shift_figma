@@ -17,9 +17,10 @@ npm run build
 
 - **Saturation** shows hue around the wheel and saturation from the center to the edge. Moving a node keeps its HSB brightness.
 - **Brightness** shows hue around the same wheel and HSB brightness from black at the center to full brightness at the edge. Moving a node keeps its saturation.
-- Use the lock to move hue and the current radial channel together. Hold **Shift** during a wheel drag to invert the lock until you release the key.
-- **Wheel Color** shows the active node’s Hue, Saturation and HSB Value. Edit them to move the node. The **Tone** panel applies Brightness, Contrast and Exposure to the canvas after the wheel colors.
-- Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Valid inputs update the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
+- The lock starts on. Hold **Shift** to invert the lock during a wheel drag, or to link a Wheel Color slider while the lock is off.
+- **Wheel Color** shows the active node’s Hue, Saturation and HSB Value. Edit them to move the node. The **Tone** panel previews Brightness, Contrast and Exposure on the color wheel and the canvas. Wheel Color values continue to describe the underlying color.
+- Double-click any slider to reset its value. Wheel Color restores the channel captured when the selection was loaded. Tone returns to zero. Hue accepts 0–360° and preserves a value of 360° in the interface.
+- Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Click the swatch next to the Edit Color inputs to open the system color picker. Picking a color or typing a valid value updates the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
 - Use the reset icon to restore the selected colors to their original values from this plugin run. The cache survives selection changes until you close the plugin.
 

@@ -255,6 +255,20 @@ test('wheel color edits and tone adjustments compose without moving the wheel po
   assert.equal(changes.adjustments.exposure, -0.3);
 });
 
+test('a full turn retains 360 as the editable hue while sharing the color at 0 degrees', () => {
+  const color = parseHex('#FF0000');
+  const swatch = { id: '#FF0000', color, count: 1 };
+  const position = { h: 360, s: 1, level: 1 };
+  const changes = edit({}, { [swatch.id]: { color, anchor: neutral, position } });
+  assert.deepEqual(swatchState(swatch, changes), { color, position });
+  assert.deepEqual(project(position, 'saturation'), project({ ...position, h: 0 }, 'saturation'));
+  assert.deepEqual(unproject({ x: 0.5, y: 0.25 }, position, 'saturation'), { ...position, s: 0.5 });
+
+  const from = { ...position, h: 0 };
+  assert.equal(moveLinked(from, position, position, 'saturation').h, 360);
+  assert.equal(moveLinked(from, { ...position, h: 30 }, position, 'saturation').h, 30);
+});
+
 test('black retains hue and saturation so raising its brightness can reveal the chosen color', () => {
   const swatch = { id: '#000000', color: parseHex('#000000'), count: 1 };
   const position = { h: 120, s: 0.5, level: 0 };

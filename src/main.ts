@@ -293,7 +293,7 @@ async function restoreHistory(undo: boolean) {
   }
 }
 
-figma.showUI(__html__, { width: 378, height: 625 });
+figma.showUI(__html__, { width: 384, height: 632 });
 
 figma.on('selectionchange', () => {
   if (!sameSelection()) void readSelection(true);

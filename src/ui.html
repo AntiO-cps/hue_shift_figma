@@ -9,11 +9,11 @@
 <body>
   <main class="panel">
     <header class="toolbar">
-      <div class="modes" role="group" aria-label="Color view">
+      <div class="modes" id="modes" role="group" aria-label="Color view">
         <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
         <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
       </div>
-      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="false" title="Link color nodes · Hold Shift to toggle while dragging">
+      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" title="Link color nodes · Hold Shift to toggle while dragging">
         <!-- mdi:lock-open-variant-outline -->
         <!-- mdi:lock-outline -->
       </button>
@@ -26,6 +26,15 @@
       <section class="palette" aria-label="Selection colors">
         <div class="wheel-stage">
           <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
+            <svg class="wheel-filter" width="0" height="0" aria-hidden="true" focusable="false">
+              <filter id="wheel-tone" color-interpolation-filters="sRGB">
+                <feComponentTransfer>
+                  <feFuncR type="table"></feFuncR>
+                  <feFuncG type="table"></feFuncG>
+                  <feFuncB type="table"></feFuncB>
+                </feComponentTransfer>
+              </filter>
+            </svg>
             <div class="wheel-disc" id="wheel-disc"></div>
             <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
             <div class="wheel-grid"></div>
@@ -56,7 +65,6 @@
   <dialog id="color-editor" aria-labelledby="editor-title">
     <form id="editor-form">
       <header class="editor-header">
-        <div class="editor-preview" id="editor-preview" aria-hidden="true"></div>
         <h2 id="editor-title">Edit color</h2>
         <div class="format-select">
           <select id="format" aria-label="Color format">
@@ -71,7 +79,10 @@
           <!-- mdi:close -->
         </button>
       </header>
-      <div class="editor-fields" id="editor-fields"></div>
+      <div class="editor-value-row">
+        <input class="editor-picker" id="editor-picker" type="color" aria-label="Open color picker" title="Open color picker">
+        <div class="editor-fields" id="editor-fields"></div>
+      </div>
       <p class="editor-error" id="editor-error" role="status"></p>
     </form>
   </dialog>
