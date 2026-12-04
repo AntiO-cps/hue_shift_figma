@@ -427,16 +427,47 @@ dialog::backdrop { background: #10131b78; }
 }
 
 .image-heading { flex: 1; font-size: 14px; font-weight: 650; }
+.collapse {
+  display: grid;
+  grid-template-rows: 1fr;
+}
+.collapse[inert] {
+  grid-template-rows: 0fr;
+  opacity: 0;
+}
+.collapse-content { min-height: 0; overflow: clip; }
+
+.view-stack { position: relative; isolation: isolate; }
+.view-stack > :not([inert]) { position: relative; z-index: 1; }
+.view-stack > [inert] {
+  position: absolute;
+  inset: 0 0 auto;
+  max-height: 100%;
+  overflow: clip;
+  visibility: hidden;
+  opacity: 0;
+}
 .view-switch {
   display: flex;
   gap: 4px;
   padding: 4px;
   margin-bottom: 8px;
+  position: relative;
   border-radius: 8px;
   background: var(--recess);
 }
+.view-switch::before {
+  content: '';
+  position: absolute;
+  inset: 4px auto 4px 4px;
+  width: calc((100% - 12px) / 2);
+  border-radius: 4px;
+  background: var(--surface);
+}
+.view-switch[data-view='images']::before { transform: translateX(calc(100% + 4px)); }
 .view-switch button {
-  flex: 1;
+  flex: 1 1 0;
+  position: relative;
   min-height: 28px;
   padding: 0 4px;
   border: 0;
@@ -444,7 +475,15 @@ dialog::backdrop { background: #10131b78; }
   background: transparent;
   color: var(--muted);
 }
-.view-switch button[aria-pressed="true"] { background: var(--surface); color: var(--text); }
+.view-switch button[aria-pressed="true"] { color: var(--text); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .collapse { transition: grid-template-rows 180ms ease, opacity 180ms ease; }
+  .view-stack > * { transition: opacity 160ms ease, visibility 0s; }
+  .view-stack > [inert] { transition-delay: 0s, 160ms; }
+  .view-switch::before { transition: transform 180ms cubic-bezier(.2, .75, .25, 1); }
+  .view-switch button { transition: color 160ms ease; }
+}
 
 .image-editor { display: grid; align-content: start; gap: 8px; }
 .image-stage {
@@ -515,8 +554,7 @@ dialog::backdrop { background: #10131b78; }
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 4px 0;
-  margin-bottom: 8px;
+  padding: 8px 4px 4px;
   font-weight: 650;
 }
 .protected-toggle input { width: 16px; height: 16px; accent-color: var(--accent); }

@@ -36,11 +36,15 @@ export const swatchId = toHex;
 
 export type ImageReplacement = { hash: string; scale: number };
 
-export function replaceImageHashes(paints: readonly Paint[], replacements: ReadonlyMap<string, ImageReplacement>): readonly Paint[] {
+export function replaceImageHashes(
+  paints: readonly Paint[], replacements: ReadonlyMap<string, ImageReplacement>,
+  sourceFor: (index: number, hash: string) => string | undefined,
+): readonly Paint[] {
   let changed = false;
-  const result = paints.map(paint => {
+  const result = paints.map((paint, index) => {
     if (paint.type !== 'IMAGE' || !paint.imageHash || paint.visible === false) return paint;
-    const replacement = replacements.get(paint.imageHash);
+    const source = sourceFor(index, paint.imageHash);
+    const replacement = source ? replacements.get(source) : undefined;
     if (!replacement || replacement.hash === paint.imageHash) return paint;
     changed = true;
     const next = { ...paint, imageHash: replacement.hash };

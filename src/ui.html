@@ -18,71 +18,87 @@
         <!-- mdi:lock-open-variant-outline -->
         <!-- mdi:lock-outline -->
       </button>
+      <button type="button" class="icon-button" id="copy-adjustments" aria-label="Copy adjustments" title="Copy adjustments" disabled>
+        <!-- mdi:content-copy -->
+      </button>
+      <button type="button" class="icon-button" id="paste-adjustments" aria-label="Paste adjustments" title="Paste adjustments" disabled>
+        <!-- mdi:content-paste -->
+      </button>
       <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
         <!-- mdi:restart -->
       </button>
     </header>
 
     <div class="workspace">
-      <div class="view-switch" id="view-switch" role="group" aria-label="Selection type" hidden>
-        <button type="button" value="colors" aria-pressed="true">Colors</button>
-        <button type="button" value="images" aria-pressed="false">Images</button>
-      </div>
-      <div id="color-view">
-        <label class="protected-toggle" id="protected-toggle" hidden>
-          <input id="edit-protected" type="checkbox" title="Edit linked colors locally on the selected layers">
-          Edit Protected Colors
-        </label>
-        <section class="palette" aria-label="Selection colors">
-          <div class="wheel-stage">
-            <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
-              <svg class="wheel-filter" width="0" height="0" aria-hidden="true" focusable="false">
-                <filter id="wheel-tone" color-interpolation-filters="sRGB">
-                  <feComponentTransfer>
-                    <feFuncR type="table"></feFuncR>
-                    <feFuncG type="table"></feFuncG>
-                    <feFuncB type="table"></feFuncB>
-                  </feComponentTransfer>
-                </filter>
-              </svg>
-              <div class="wheel-disc" id="wheel-disc"></div>
-              <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
-              <div class="wheel-grid"></div>
-              <div class="wheel-center"></div>
-              <div class="needle" id="needle" hidden></div>
-              <div class="wheel-markers" id="markers"></div>
-            </div>
+      <div class="collapse" id="view-switch-region" inert aria-hidden="true">
+        <div class="collapse-content">
+          <div class="view-switch" id="view-switch" role="group" aria-label="Selection type" data-view="colors">
+            <button type="button" value="colors" aria-pressed="true">Colors</button>
+            <button type="button" value="images" aria-pressed="false">Images</button>
           </div>
-          <div class="palette-bar">
-            <span class="empty" id="empty" role="status">Select a layer</span>
-            <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
-            <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
-              <span class="hex-text" id="current-hex">—</span>
-              <!-- mdi:pencil-outline -->
-            </button>
-          </div>
-          <div class="notice" id="notice" role="status" hidden></div>
-        </section>
-
-        <form class="adjustments" id="adjustments">
-          <fieldset id="color-controls" disabled><legend>Wheel Color</legend></fieldset>
-          <fieldset id="tone-controls" disabled><legend>Tone</legend></fieldset>
-        </form>
-      </div>
-      <section class="image-editor" id="image-editor" aria-label="Image adjustments" hidden>
-        <div class="image-stage">
-          <canvas id="image-preview" aria-label="Image adjustment preview" hidden></canvas>
-          <span id="image-status" role="status">Loading image…</span>
         </div>
-        <select id="image-sources" aria-label="Preview image" hidden></select>
-        <fieldset id="image-color-controls" disabled><legend>Image Color</legend></fieldset>
-        <fieldset id="image-tone-controls" disabled><legend>Tone</legend></fieldset>
-        <footer class="image-actions">
-          <label class="colorize-control"><input type="checkbox" id="image-colorize">Colorize</label>
-          <button type="button" class="apply-button" id="apply-images" disabled>Apply</button>
-        </footer>
-        <p class="notice" id="image-message" role="status"></p>
-      </section>
+      </div>
+      <div class="view-stack">
+        <div id="color-view">
+          <section class="palette" aria-label="Selection colors">
+            <div class="wheel-stage">
+              <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
+                <svg class="wheel-filter" width="0" height="0" aria-hidden="true" focusable="false">
+                  <filter id="wheel-tone" color-interpolation-filters="sRGB">
+                    <feComponentTransfer>
+                      <feFuncR type="table"></feFuncR>
+                      <feFuncG type="table"></feFuncG>
+                      <feFuncB type="table"></feFuncB>
+                    </feComponentTransfer>
+                  </filter>
+                </svg>
+                <div class="wheel-disc" id="wheel-disc"></div>
+                <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
+                <div class="wheel-grid"></div>
+                <div class="wheel-center"></div>
+                <div class="needle" id="needle" hidden></div>
+                <div class="wheel-markers" id="markers"></div>
+              </div>
+            </div>
+            <div class="palette-bar">
+              <span class="empty" id="empty" role="status">Select a layer</span>
+              <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
+              <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
+                <span class="hex-text" id="current-hex">—</span>
+                <!-- mdi:pencil-outline -->
+              </button>
+            </div>
+            <div class="collapse" id="protected-region" inert aria-hidden="true">
+              <div class="collapse-content">
+                <label class="protected-toggle">
+                  <input id="edit-protected" type="checkbox" title="Edit linked colors locally on the selected layers">
+                  Edit Protected Colors
+                </label>
+              </div>
+            </div>
+            <div class="notice" id="notice" role="status" hidden></div>
+          </section>
+
+          <form class="adjustments" id="adjustments">
+            <fieldset id="color-controls" disabled><legend>Wheel Color</legend></fieldset>
+            <fieldset id="tone-controls" disabled><legend>Tone</legend></fieldset>
+          </form>
+        </div>
+        <section class="image-editor" id="image-editor" aria-label="Image adjustments" inert aria-hidden="true">
+          <div class="image-stage">
+            <canvas id="image-preview" aria-label="Image adjustment preview" hidden></canvas>
+            <span id="image-status" role="status">Loading image…</span>
+          </div>
+          <select id="image-sources" aria-label="Preview image" hidden></select>
+          <fieldset id="image-color-controls" disabled><legend>Image Color</legend></fieldset>
+          <fieldset id="image-tone-controls" disabled><legend>Tone</legend></fieldset>
+          <footer class="image-actions">
+            <label class="colorize-control"><input type="checkbox" id="image-colorize">Colorize</label>
+            <button type="button" class="apply-button" id="apply-images" disabled>Apply</button>
+          </footer>
+          <p class="notice" id="image-message" role="status"></p>
+        </section>
+      </div>
     </div>
 
   </main>

@@ -1,6 +1,6 @@
 import { controls, wrapHue } from './color.ts';
-import { imageHasChanges, isAnimatedImage, neutralImage, rasterTransform, type ImageAdjustments } from './image-color.ts';
-import type { ImageMessage, ImageSource, UIMessage } from './protocol.ts';
+import { isAnimatedImage, neutralImage, rasterTransform, sameImageEdit, type ImageAdjustments } from './image-color.ts';
+import type { ImageEditState, ImageMessage, ImageSource, UIMessage } from './protocol.ts';
 
 type NumericSetting = Exclude<keyof ImageAdjustments, 'colorize'>;
 type Fields = { label: string; min: number; max: number; step: number; unit: string };
@@ -80,6 +80,7 @@ export function mountImageEditor(
   let job = 0;
   let sources: ImageSource[] = [];
   let draft = { ...neutralImage };
+  let appliedDraft = neutralImage;
   let committedDraft = { ...neutralImage };
   const past: ImageAdjustments[] = [];
   const future: ImageAdjustments[] = [];
@@ -97,6 +98,10 @@ export function mountImageEditor(
   let visible = false;
   let retainMessage = false;
   let draftChanged = false;
+
+  function hasDraft() {
+    return !sameImageEdit(draft, appliedDraft);
+  }
 
   function saveDraft() {
     commitDraft();
@@ -120,7 +125,7 @@ export function mountImageEditor(
     colorize.disabled = !sources.length || busy;
     sourceList.disabled = busy;
     colorFields.disabled = toneFields.disabled = !sources.length || busy;
-    apply.disabled = !sources.length || busy || !imageHasChanges(draft);
+    apply.disabled = !sources.length || busy || !hasDraft();
     apply.textContent = busy ? 'Applying…' : 'Apply';
     onState();
   }
@@ -169,7 +174,7 @@ export function mountImageEditor(
     queuePreview();
     stopCanvasPreview();
     if (!visible || busy || !sources.length) return;
-    if (!imageHasChanges(draft)) {
+    if (!hasDraft()) {
       send({ type: 'discard-image-preview', session });
       return;
     }
@@ -178,12 +183,13 @@ export function mountImageEditor(
   }
 
   function commitDraft() {
-    if (JSON.stringify(draft) === JSON.stringify(committedDraft)) return;
+    if (sameImageEdit(draft, committedDraft)) return;
     past.push(committedDraft);
     if (past.length > 60) past.shift();
     future.length = 0;
     committedDraft = { ...draft };
     draftChanged = true;
+    send({ type: 'remember-image-draft', session, edit: committedDraft });
   }
 
   function undoDraft(undo: boolean) {
@@ -195,6 +201,7 @@ export function mountImageEditor(
     committedDraft = state;
     draft = { ...state };
     draftChanged = true;
+    send({ type: 'remember-image-draft', session, edit: state });
     renderControls();
     updateUI();
     refreshPreview();
@@ -287,9 +294,10 @@ export function mountImageEditor(
     }
   }
 
-  function resetDraft() {
-    draft = { ...neutralImage };
-    previousHue = previousSaturation = 0;
+  function setDraft(edit: ImageAdjustments) {
+    previousHue = draft.colorize ? previousHue : draft.hue;
+    previousSaturation = draft.colorize ? previousSaturation : draft.saturation;
+    draft = { ...edit };
     renderControls();
     refreshPreview();
     updateUI();
@@ -313,7 +321,7 @@ export function mountImageEditor(
     commitDraft();
   });
   sourceList.addEventListener('change', () => {
-    if (past.length || future.length || imageHasChanges(draft)) draftChanged = true;
+    if (past.length || future.length || hasDraft()) draftChanged = true;
     void showPreview();
   });
 
@@ -357,7 +365,7 @@ export function mountImageEditor(
       }
     }
     if (stored) {
-      send({ type: 'apply-images', session: current, job: currentJob });
+      send({ type: 'apply-images', session: current, job: currentJob, edit });
     } else {
       busy = false;
       message.textContent = 'No images could be processed.';
@@ -367,9 +375,12 @@ export function mountImageEditor(
 
   renderControls();
   return {
-    hasDraft: () => imageHasChanges(draft),
+    hasDraft,
+    hasApplied: () => !sameImageEdit(appliedDraft, neutralImage),
     isBusy: () => busy,
-    resetDraft,
+    getAdjustments: () => ({ ...draft }),
+    setDraft,
+    resetDraft: () => setDraft(appliedDraft),
     undoDraft,
     show(value: boolean) {
       if (visible === value) return;
@@ -377,11 +388,11 @@ export function mountImageEditor(
       if (visible) {
         void showPreview();
         refreshPreview();
-      } else if (imageHasChanges(draft)) {
+      } else if (hasDraft()) {
         stopCanvasPreview(true);
       }
     },
-    select(next: number, images: ImageSource[]) {
+    select(next: number, images: ImageSource[], edit?: ImageEditState) {
       saveDraft();
       const saved = findDraft(images);
       generation++;
@@ -402,7 +413,8 @@ export function mountImageEditor(
         new Option(image.name || `Image ${index + 1}`, image.hash)));
       sourceList.hidden = images.length < 2;
       if (saved && images.some(image => image.hash === saved.source)) sourceList.value = saved.source;
-      committedDraft = saved?.edit ?? { ...neutralImage };
+      appliedDraft = edit?.applied ?? neutralImage;
+      committedDraft = saved?.edit ?? edit?.draft ?? appliedDraft;
       draft = { ...committedDraft };
       previousHue = saved?.previousHue ?? 0;
       previousSaturation = saved?.previousSaturation ?? 0;
@@ -410,6 +422,8 @@ export function mountImageEditor(
       if (saved) {
         past.push(...saved.past);
         future.push(...saved.future);
+      } else if (edit?.draft) {
+        past.push(appliedDraft);
       }
       draftChanged = false;
       renderControls();
@@ -432,7 +446,7 @@ export function mountImageEditor(
         for (const source of sources) {
           for (const id of source.paintIds) savedDrafts.delete(id);
         }
-        draft = committedDraft = { ...neutralImage };
+        appliedDraft = committedDraft = { ...draft };
         past.length = future.length = 0;
         draftChanged = false;
       }

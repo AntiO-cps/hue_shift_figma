@@ -20,7 +20,14 @@ function solid(hex, options = {}) {
 }
 
 function shape(id, fills, options = {}) {
-  return { id, visible: true, locked: false, fills, fillStyleId: '', ...options };
+  const data = new Map();
+  return {
+    id, visible: true, locked: false, fills, fillStyleId: '',
+    getPluginData: key => data.get(key) ?? '',
+    getPluginDataKeys: () => [...data.keys()],
+    setPluginData: (key, value) => { if (value) data.set(key, value); else data.delete(key); },
+    ...options,
+  };
 }
 
 const mixed = Symbol('mixed');
@@ -275,6 +282,39 @@ test('undo remains usable after changing selection and preserves manual changes'
   assert.equal(toHex(first.fills[0].color), '#332211');
 });
 
+test('color and tone parameters reopen from each node and still use the original paints', async () => {
+  const first = shape('first', [solid('#FF0000')], { strokes: [solid('#FF0000')], strokeStyleId: '' });
+  const second = shape('second', [solid('#0000FF')]);
+  const firstRun = await runPlugin([first, second]);
+  const params = edit({ hue: 120, exposure: -0.5 }, {
+    '#FF0000': { color: parseHex('#AA6600'), anchor: neutral },
+    '#0000FF': { color: parseHex('#6622AA'), anchor: neutral },
+  });
+  await firstRun.send('checkpoint', params);
+  const displayed = [first.fills, first.strokes, second.fills];
+  const firstRecord = JSON.parse(first.getPluginData('hue-shift/color/fills'));
+  assert.deepEqual(Object.keys(firstRecord.edit.targets), ['#FF0000']);
+  assert.ok(second.getPluginData('hue-shift/color/fills'));
+
+  const reopened = await runPlugin([second, first]);
+  assert.deepEqual(reopened.message.edit, params);
+  assert.ok(reopened.message.hasOriginals);
+  await reopened.send('checkpoint', params);
+  assert.deepEqual([first.fills, first.strokes, second.fills], displayed);
+  await reopened.select([first]);
+  await reopened.send('reset');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+  assert.equal(first.getPluginData('hue-shift/color/fills'), '');
+  await reopened.send('undo');
+  assert.deepEqual(reopened.message.edit, { ...params, targets: { '#FF0000': params.targets['#FF0000'] } });
+  assert.ok(first.getPluginData('hue-shift/color/strokes'));
+  await reopened.select([second]);
+  second.fills = [solid('#00FFFF')];
+  const externallyEdited = await runPlugin([second]);
+  assert.equal(externallyEdited.message.edit, undefined);
+  assert.equal(externallyEdited.message.swatches[0].id, '#00FFFF');
+});
+
 test('both circular modes keep hue as the angle and use distinct radial channels', () => {
   const position = { h: 270, s: 0.25, level: 0.75 };
   assert.equal(project(position, 'saturation').x, 0.375);
@@ -504,6 +544,53 @@ test('changing selection cancels staged images and edited layers stay recorded i
   assert.deepEqual(reopened.messages.map(message => message.type), ['selection']);
 });
 
+test('image drafts and applied settings reopen against the original image hash', async () => {
+  const original = { type: 'IMAGE', imageHash: 'source', scaleMode: 'FIT' };
+  const picture = shape('picture', [original]);
+  const images = new Map([['source', Uint8Array.of(10)]]);
+  const draft = { ...neutralImage, hue: 70, contrast: 20 };
+  const first = await runPlugin([picture], { images });
+  await first.messageFromUI({ type: 'remember-image-draft', session: first.message.session, edit: draft });
+  const reopened = await runPlugin([picture], { images });
+  assert.deepEqual(reopened.message.imageEdit, { applied: neutralImage, draft });
+  assert.equal(picture.fills[0].imageHash, 'source');
+
+  const { session } = reopened.message;
+  await reopened.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'source', bytes: Uint8Array.of(90) });
+  await reopened.messageFromUI({ type: 'apply-images', job: 1, session, edit: draft });
+  assert.equal(picture.fills[0].imageHash, 'new-image-1');
+  await reopened.send('undo');
+  assert.deepEqual(reopened.message.imageEdit, { applied: neutralImage });
+  await reopened.send('redo');
+  assert.deepEqual(reopened.message.imageEdit, { applied: draft });
+  const applied = await runPlugin([picture], { images });
+  assert.deepEqual(applied.message.imageEdit, { applied: draft });
+  assert.equal(applied.message.images[0].hash, 'source');
+  await applied.send('reset');
+  assert.deepEqual({ ...picture.fills[0] }, original);
+  assert.deepEqual(applied.message.imageEdit, { applied: neutralImage });
+});
+
+test('a raster apply keeps a color adjustment in the same fill editable across runs', async () => {
+  const picture = shape('mixed-fill', [solid('#FF0000'), { type: 'IMAGE', imageHash: 'source', scaleMode: 'FIT' }]);
+  const images = new Map([['source', Uint8Array.of(1)]]);
+  const plugin = await runPlugin([picture], { images });
+  await plugin.send('checkpoint', edit({ hue: 120 }));
+  const { session } = plugin.message;
+  await plugin.messageFromUI({ type: 'store-image', request: 1, job: 1, session, hash: 'source', bytes: Uint8Array.of(2) });
+  await plugin.messageFromUI({ type: 'apply-images', job: 1, session, edit: { ...neutralImage, exposure: 1 } });
+
+  const reopened = await runPlugin([picture], { images });
+  assert.equal(reopened.message.edit.adjustments.hue, 120);
+  assert.equal(reopened.message.imageEdit.applied.exposure, 1);
+  await reopened.send('checkpoint', edit({ hue: 240 }));
+  assert.equal(toHex(picture.fills[0].color), '#0000FF');
+  assert.equal(picture.fills[1].imageHash, 'new-image-1');
+  await reopened.send('reset');
+  assert.equal(toHex(picture.fills[0].color), '#FF0000');
+  assert.equal(picture.fills[1].imageHash, 'source');
+});
+
 test('Shift-constrained movement changes only its dominant color axis', () => {
   const start = { h: 350, s: 0.7, level: 0.4 };
   const angular = { h: 15, s: 0.67, level: 0.4 };
@@ -538,6 +625,7 @@ test('opting into protected colors edits only changed local paints and restores 
   const variables = new Map([['token', { resolveForConsumer: () => ({ value: parseHex('#00FF00') }) }]]);
   const plugin = await runPlugin([selected], { variables });
   assert.equal(plugin.message.protectedCount, 2);
+  assert.equal(plugin.message.editProtected, false);
   assert.deepEqual(plugin.message.swatches, []);
   await plugin.messageFromUI({ type: 'set-protected', enabled: true, session: plugin.message.session });
   assert.equal(plugin.message.editProtected, true);

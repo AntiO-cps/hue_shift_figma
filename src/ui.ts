@@ -3,6 +3,7 @@ import {
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
+import { imageColorPosition, type ImageAdjustments } from './image-color.ts';
 import { type Edit, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders, type WheelAxis, type WheelMode } from './wheel.ts';
 
@@ -18,8 +19,9 @@ const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const modesGroup = element('modes');
 const imageHeading = element('image-heading');
 const viewSwitch = element('view-switch');
+const viewSwitchRegion = element('view-switch-region');
 const colorView = element('color-view');
-const protectedToggle = element('protected-toggle');
+const protectedRegion = element('protected-region');
 const editProtected = element<HTMLInputElement>('edit-protected');
 const imageView = element('image-editor');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
@@ -30,6 +32,8 @@ const swatchesBar = element('swatches');
 const empty = element('empty');
 const notice = element('notice');
 const resetButton = element<HTMLButtonElement>('reset');
+const copyButton = element<HTMLButtonElement>('copy-adjustments');
+const pasteButton = element<HTMLButtonElement>('paste-adjustments');
 const editorButton = element<HTMLButtonElement>('open-editor');
 const currentHex = element('current-hex');
 const editor = element<HTMLDialogElement>('color-editor');
@@ -51,6 +55,7 @@ const wheelControls = {
 let session = 0;
 let swatches: Swatch[] = [];
 let images: ImageSource[] = [];
+let protectedCount = 0;
 let view: 'colors' | 'images' = 'colors';
 let active = '';
 let adjustments: Adjustments = { ...neutral };
@@ -66,6 +71,7 @@ let pendingSlider = '';
 let validDraft = true;
 let wheelAnimation: Animation | undefined;
 let toneSignature = '';
+let clipboard: { edit: ImageAdjustments; colors?: Map<string, ImageAdjustments> } | undefined;
 
 type Movement = {
   positions: Map<string, HueColor>;
@@ -202,19 +208,29 @@ function render() {
 
 function refreshReset() {
   resetButton.disabled = view === 'images'
-    ? imageEditor.isBusy() || !hasOriginals && !imageEditor.hasDraft()
+    ? imageEditor.isBusy() || !hasOriginals && !imageEditor.hasDraft() && !imageEditor.hasApplied()
     : !swatches.length || !hasOriginals && !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
+  copyButton.disabled = view === 'images' ? !images.length || imageEditor.isBusy() : !swatches.length;
+  pasteButton.disabled = copyButton.disabled || !clipboard;
+}
+
+function setVisible(region: HTMLElement, visible: boolean) {
+  region.inert = !visible;
+  region.setAttribute('aria-hidden', String(!visible));
 }
 
 function showView(next: typeof view) {
   view = next;
   const photos = view === 'images';
-  colorView.hidden = modesGroup.hidden = lock.hidden = photos;
-  imageView.hidden = imageHeading.hidden = !photos;
+  modesGroup.hidden = lock.hidden = photos;
+  imageHeading.hidden = !photos;
+  setVisible(colorView, !photos);
+  setVisible(imageView, photos);
   const resetLabel = photos ? 'Reset image adjustments' : 'Reset to original colors';
   resetButton.setAttribute('aria-label', resetLabel);
   resetButton.title = resetLabel;
-  viewSwitch.hidden = !(images.length && swatches.length);
+  setVisible(viewSwitchRegion, Boolean(images.length && (swatches.length || protectedCount)));
+  viewSwitch.dataset.view = view;
   for (const button of viewSwitch.querySelectorAll<HTMLButtonElement>('button')) {
     button.setAttribute('aria-pressed', String(button.value === view));
   }
@@ -741,6 +757,55 @@ resetButton.addEventListener('click', () => {
   send({ type: 'reset', session });
 });
 
+function relativeChange(before: number, after: number) {
+  if (after === before) return 0;
+  return (after - before) / (after > before ? 1 - before : before) * 100;
+}
+
+copyButton.addEventListener('click', () => {
+  if (view === 'images') {
+    clipboard = { edit: imageEditor.getAdjustments() };
+  } else {
+    const current = wheelEdit(edit());
+    const { brightness, contrast, exposure } = adjustments;
+    const colors = new Map(swatches.map(source => {
+      const before = fromRgb(source.color, 'HSB');
+      const after = swatchState(source, current).position;
+      return [source.id, {
+        brightness, contrast, exposure, colorize: false,
+        hue: wrapHue(after.h - before.h + 180) - 180,
+        saturation: relativeChange(before.s, after.s),
+        value: relativeChange(before.level, after.level),
+      }];
+    }));
+    const selectedEdit = colors.get(active);
+    if (!selectedEdit) return;
+    clipboard = { edit: selectedEdit, colors };
+  }
+  refreshReset();
+});
+
+pasteButton.addEventListener('click', () => {
+  if (!clipboard) return;
+  if (view === 'images') {
+    imageEditor.setDraft(clipboard.edit);
+    return;
+  }
+  if (frame || sliderCheckpoint) checkpoint();
+  const { brightness, contrast, exposure } = clipboard.edit;
+  adjustments = { ...neutral, brightness, contrast, exposure };
+  targets = {};
+  for (const swatch of swatches) {
+    const copied = clipboard.colors?.get(swatch.id) ?? clipboard.edit;
+    if (!(copied.hue || copied.saturation || copied.value || copied.colorize)) continue;
+    const position = imageColorPosition(swatch.color, copied);
+    const color = toRgb(position, copied.colorize ? 'HSL' : 'HSB');
+    targets[swatch.id] = { color, anchor: neutral, position: copied.colorize ? fromRgb(color, 'HSB') : position };
+  }
+  render();
+  checkpoint();
+});
+
 window.addEventListener('keydown', event => {
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
@@ -782,11 +847,13 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   hasOriginals = message.hasOriginals;
   swatches = message.swatches;
   images = message.images ?? [];
-  imageEditor.select(session, images);
-  showView(images.length && (!swatches.length || view === 'images') ? 'images' : 'colors');
+  protectedCount = message.protectedCount;
+  imageEditor.select(session, images, message.imageEdit);
+  const hasColorView = Boolean(swatches.length || protectedCount);
+  showView(images.length && (!hasColorView || view === 'images') ? 'images' : 'colors');
   if (!swatches.some(swatch => swatch.id === active)) active = swatches[0]?.id ?? '';
-  empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
-  protectedToggle.hidden = message.protectedCount === 0;
+  empty.textContent = protectedCount ? 'No editable colors' : 'Select a layer with a color or image fill';
+  setVisible(protectedRegion, protectedCount > 0);
   editProtected.checked = message.editProtected;
   editProtected.disabled = false;
   notice.hidden = true;

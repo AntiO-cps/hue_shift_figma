@@ -1,4 +1,5 @@
 import { adjustColor, type Adjustments, type Color, type HueColor } from './color.ts';
+import type { ImageAdjustments } from './image-color.ts';
 
 export type Swatch = { id: string; color: Color; count: number };
 export type Target = {
@@ -8,6 +9,7 @@ export type Target = {
 };
 export type Edit = { adjustments: Adjustments; targets: Record<string, Target> };
 export type ImageSource = { hash: string; name: string; count: number; paintIds: string[] };
+export type ImageEditState = { applied: ImageAdjustments; draft?: ImageAdjustments };
 export type ImageMessage =
   | { type: 'image-data'; session: number; request: number; bytes: Uint8Array | null }
   | { type: 'image-stored'; session: number; request: number; ok: boolean }
@@ -17,7 +19,9 @@ export type UIMessage =
   | { type: 'ready' }
   | { type: 'load-image'; session: number; request: number; hash: string }
   | { type: 'store-image'; session: number; job: number; request: number; hash: string; bytes: Uint8Array; scale?: number }
-  | { type: 'apply-images' | 'preview-images'; session: number; job: number }
+  | { type: 'preview-images'; session: number; job: number }
+  | { type: 'apply-images'; session: number; job: number; edit: ImageAdjustments }
+  | { type: 'remember-image-draft'; session: number; edit: ImageAdjustments }
   | { type: 'discard-image-preview'; session: number }
   | { type: 'set-protected'; session: number; enabled: boolean }
   | { type: 'preview' | 'checkpoint'; session: number; edit: Edit }
@@ -26,7 +30,7 @@ export type UIMessage =
 
 export type PluginMessage =
   | ImageMessage
-  | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean; edit?: Edit }
+  | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean; edit?: Edit; imageEdit?: ImageEditState }
   | { type: 'warning'; session: number; text: string };
 
 export function previewColor(color: Color, id: string, edit: Edit): Color {

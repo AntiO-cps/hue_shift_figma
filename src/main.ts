@@ -1,6 +1,7 @@
 import { neutral, type Color } from './color.ts';
+import { neutralImage, sameImageEdit, type ImageAdjustments } from './image-color.ts';
 import { mapPaintColors, replaceImageHashes, swatchId, type ImageReplacement } from './paints.ts';
-import { previewColor, type Edit, type ImageSource, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
+import { previewColor, type Edit, type ImageEditState, type ImageSource, type PluginMessage, type Swatch, type UIMessage } from './protocol.ts';
 
 type PaintList = readonly Paint[];
 type PaintState = { paints: PaintList; style: string };
@@ -11,6 +12,7 @@ type Access = {
   setStyle: (style: string) => Promise<void>;
 };
 type Slot = Access & {
+  node: SceneNode;
   nodeId: string;
   layerName: string;
   part: string;
@@ -20,14 +22,24 @@ type Slot = Access & {
   expected: string;
   unavailable: boolean;
   hasColor: boolean;
+  images: Map<number, ImageRecord>;
 };
 type CachedPaint = Pick<Slot, 'original' | 'expected' | 'read' | 'span'>;
 type ColorState = {
   edit?: Edit;
   protectedColors: boolean;
-  paints: Map<string, Pick<Slot, 'original' | 'resolved' | 'expected' | 'read'>>;
+  signature: string;
+  paints: Map<string, Pick<Slot, 'node' | 'part' | 'original' | 'resolved' | 'expected' | 'read'>>;
 };
-type PaintChange = { slot: Slot; before: PaintState; after: PaintState; original: PaintState };
+type ColorRecord = Omit<ColorState, 'paints'> & {
+  version: 1;
+  original: PaintState;
+  resolved: PaintList;
+  expected: string;
+};
+type ImageRecord = ImageEditState & { version: 1; source: string; result: string };
+type ImageRecordChange = { key: string; before?: ImageRecord; after?: ImageRecord };
+type PaintChange = { slot: Slot; before: PaintState; after: PaintState; original: PaintState; images?: ImageRecordChange[] };
 type Step = {
   color?: { before: Map<string, { state?: ColorState; expected: string }>; after: ColorState };
   changes: PaintChange[];
@@ -60,6 +72,8 @@ const imageDraft = new Map<Slot, PaintState>();
 let editProtected = false;
 let queue = Promise.resolve();
 const layerKeyPrefix = 'edited-layer/';
+const colorKeyPrefix = 'hue-shift/color/';
+const imageKeyPrefix = 'hue-shift/image/';
 let closing = false;
 
 function schedule(work: () => void | Promise<void>) {
@@ -72,6 +86,97 @@ function schedule(work: () => void | Promise<void>) {
 
 function post(message: PluginMessage) {
   if (!closing) figma.ui.postMessage(message);
+}
+
+function readNodeData<T>(node: SceneNode, key: string): T | undefined {
+  try {
+    const value = node.getPluginData(key);
+    return value ? JSON.parse(value) as T : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function writeNodeData(node: SceneNode, key: string, value?: object) {
+  try {
+    node.setPluginData(key, value ? JSON.stringify(value) : '');
+  } catch {
+    post({ type: 'warning', session, text: 'Adjustments could not be saved to this layer.' });
+  }
+}
+
+function withLiveImages(paints: PaintList, live: PaintList) {
+  return paints.map((paint, index) => {
+    const current = live[index];
+    return paint.type === 'IMAGE' && current?.type === 'IMAGE' && paint.imageHash !== current.imageHash
+      ? { ...paint, imageHash: current.imageHash } : paint;
+  });
+}
+
+function recoverColorRecord(node: SceneNode, part: string, live: PaintState, expected: string, read: Access['read']) {
+  const key = paintKey(node.id, part);
+  const record = readNodeData<ColorRecord>(node, colorKeyPrefix + part);
+  if (record?.version !== 1 || typeof record.signature !== 'string' || !Array.isArray(record.original?.paints) || !Array.isArray(record.resolved) ||
+      typeof record.protectedColors !== 'boolean') return;
+  let { original, resolved } = record;
+  if (record.expected !== expected) {
+    // A raster edit in the same fill leaves the vector color's baseline intact.
+    try {
+      const previous = JSON.parse(record.expected) as PaintState;
+      if (JSON.stringify({ ...previous, paints: withLiveImages(previous.paints, live.paints) }) !== expected) return;
+    } catch {
+      return;
+    }
+    original = { ...original, paints: withLiveImages(original.paints, live.paints) };
+    resolved = withLiveImages(resolved, live.paints);
+  }
+  const { edit, protectedColors, signature } = record;
+  const cached = savedColors.get(key);
+  if (cached?.signature !== signature || cached.paints.get(key)?.expected !== expected) {
+    const paint = { node, part, original, resolved, expected, read };
+    savedColors.set(key, { edit, protectedColors, signature, paints: new Map([[key, paint]]) });
+  }
+  return { original, expected, read };
+}
+
+function saveColorRecord(node: SceneNode, part: string, state?: ColorState) {
+  const paint = state?.paints.get(paintKey(node.id, part));
+  const edit = state?.edit;
+  const targets: Edit['targets'] = {};
+  if (paint && edit) mapPaintColors(paint.resolved, color => {
+    const id = swatchId(color);
+    if (edit.targets[id]) targets[id] = edit.targets[id];
+    return color;
+  });
+  const record: ColorRecord | undefined = state && paint && edit ? {
+    version: 1, signature: state.signature, edit: { adjustments: edit.adjustments, targets },
+    protectedColors: state.protectedColors,
+    original: paint.original, resolved: paint.resolved, expected: paint.expected,
+  } : undefined;
+  writeNodeData(node, colorKeyPrefix + part, record);
+}
+
+function imageDataKey(part: string, index: number) {
+  return `${imageKeyPrefix}${part}/${index}`;
+}
+
+function imageRecord(node: SceneNode, part: string, index: number, hash: string): ImageRecord {
+  const record = readNodeData<ImageRecord>(node, imageDataKey(part, index));
+  return record?.version === 1 && record.result === hash && record.source && record.applied
+    ? record : { version: 1, source: hash, result: hash, applied: neutralImage };
+}
+
+function rememberImageDraft(edit: ImageAdjustments) {
+  for (const slot of slots) {
+    if (slot.unavailable) continue;
+    for (const [index, record] of slot.images) {
+      const draft = sameImageEdit(record.applied, edit) ? undefined : edit;
+      if (!record.draft && !draft || record.draft && draft && sameImageEdit(record.draft, draft)) continue;
+      const next = { ...record, draft };
+      slot.images.set(index, next);
+      writeNodeData(slot.node, imageDataKey(slot.part, index), next);
+    }
+  }
 }
 
 function recordEditedLayers(changes: PaintChange[]) {
@@ -125,6 +230,29 @@ function cachedSpans(nodeId: string): TextSpan[] {
   return spans;
 }
 
+function storedTextSpans(node: TextNode | TextPathNode): TextSpan[] {
+  const spans: TextSpan[] = [];
+  for (const key of node.getPluginDataKeys?.() ?? []) {
+    const match = /^hue-shift\/(color|image)\/text:(\d+):(\d+)(?:\/(\d+))?$/.exec(key);
+    if (!match) continue;
+    const [, kind, first, last, index] = match;
+    const start = Number(first);
+    const end = Number(last);
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > node.characters.length) continue;
+    const live = snapshot(node.getRangeFills(start, end), node.getRangeFillStyleId(start, end));
+    if (!live) continue;
+    if (kind === 'color') {
+      const record = readNodeData<ColorRecord>(node, key);
+      if (record?.version === 1 && record.expected === JSON.stringify(live)) spans.push({ start, end });
+    } else {
+      const record = readNodeData<ImageRecord>(node, key);
+      const paint = live.paints[Number(index)];
+      if (record?.version === 1 && paint?.type === 'IMAGE' && record.result === paint.imageHash) spans.push({ start, end });
+    }
+  }
+  return spans;
+}
+
 function* splitTextSpans(
   segments: Array<Pick<StyledTextSegment, 'fills' | 'fillStyleId' | 'start' | 'end'>>,
   spans: TextSpan[],
@@ -148,29 +276,40 @@ function selectionHasOriginals() {
   return slots.some(slot => originals.get(slot.nodeId)?.has(slot.part));
 }
 
-function restoreColorState() {
+function restoreColorState(hasProtectedColors: boolean) {
   const colorSlots = slots.filter(slot => slot.hasColor);
   let state: ColorState | undefined;
   for (const slot of colorSlots) {
     const key = paintKey(slot.nodeId, slot.part);
     const saved = savedColors.get(key);
-    if (!saved || saved.protectedColors !== editProtected || (state && state !== saved)) return;
+    if (!saved || (state && state.signature !== saved.signature)) return;
+    if (hasProtectedColors && saved.protectedColors !== editProtected) return;
     if (saved.paints.get(key)?.expected !== slot.expected) return;
     state = saved;
   }
   if (!state) return;
 
+  const targets: Edit['targets'] = {};
   for (const slot of colorSlots) {
-    const paint = state.paints.get(paintKey(slot.nodeId, slot.part))!;
+    const key = paintKey(slot.nodeId, slot.part);
+    const saved = savedColors.get(key)!;
+    const paint = saved.paints.get(key)!;
     slot.original = paint.original;
     slot.resolved = paint.resolved;
+    if (saved.edit) mapPaintColors(paint.resolved, color => {
+      const id = swatchId(color);
+      const target = saved.edit?.targets[id];
+      if (target) targets[id] = target;
+      return color;
+    });
   }
-  initialEdit = currentEdit = state.edit;
+  initialEdit = currentEdit = state.edit && { adjustments: state.edit.adjustments, targets };
 }
 
 async function readSelection() {
   restoreImageDraft();
   checkpoint();
+  if (!sameSelection()) editProtected = false;
   if (page?.id !== figma.currentPage.id) {
     page?.off?.('nodechange', refreshChangedPaints);
     figma.currentPage.on?.('nodechange', refreshChangedPaints);
@@ -183,6 +322,7 @@ async function readSelection() {
   slots.length = 0;
   stagedImages = undefined;
   const images = imageSources = new Map<string, ImageSource>();
+  const imageRecords: ImageRecord[] = [];
 
   const swatches = new Map<string, Swatch>();
   const pending: Promise<void>[] = [];
@@ -197,6 +337,7 @@ async function readSelection() {
       const linked = Boolean(original.style);
       const expected = JSON.stringify(original);
       const key = paintKey(node.id, part);
+      const persisted = recoverColorRecord(node, part, original, expected, access.read);
       const cached = savedColors.get(key)?.paints.get(key);
       const protectedPaint = cached?.expected === expected ? cached.original : original;
       mapPaintColors(protectedPaint.paints, (color, alias) => {
@@ -208,20 +349,34 @@ async function readSelection() {
         return color;
       });
 
-      let hasImage = false;
+      const records = new Map<number, ImageRecord>();
       for (const [index, paint] of original.paints.entries()) {
         if (paint.type !== 'IMAGE' || !paint.imageHash || paint.visible === false || linked) continue;
-        const id = JSON.stringify([node.id, part, index, paint.imageHash]);
-        const source = images.get(paint.imageHash) ?? { hash: paint.imageHash, name: node.name, count: 0, paintIds: [] };
+        const record = imageRecord(node, part, index, paint.imageHash);
+        const id = JSON.stringify([node.id, part, index, record.result]);
+        const { source: hash } = record;
+        const source = images.get(hash) ?? { hash, name: node.name, count: 0, paintIds: [] };
         source.count++;
         source.paintIds.push(id);
-        images.set(paint.imageHash, source);
-        hasImage = true;
+        images.set(hash, source);
+        records.set(index, record);
+        imageRecords.push(record);
       }
-      if (!hasColor && !hasImage) return;
+      if (!hasColor && !records.size) return;
+      const baseline = persisted?.original ?? original;
+      const baselinePaints = baseline.paints.map((paint, index) => {
+        const record = records.get(index);
+        return record && paint.type === 'IMAGE' && record.source !== paint.imageHash ? { ...paint, imageHash: record.source } : paint;
+      });
+      const baselineState = { ...baseline, paints: baselinePaints };
+      if (JSON.stringify(baselineState) !== expected) {
+        const saved = originals.get(node.id) ?? new Map<string, CachedPaint>();
+        if (!saved.has(part)) saved.set(part, { original: baselineState, expected, span, read: access.read });
+        originals.set(node.id, saved);
+      }
       slots.push({
-        ...access, nodeId: node.id, layerName: node.name || 'Layer', part, span, original, resolved,
-        expected, unavailable: false, hasColor,
+        ...access, node, nodeId: node.id, layerName: node.name || 'Layer', part, span, original, resolved,
+        expected, unavailable: false, hasColor, images: records,
       });
     }
 
@@ -255,6 +410,7 @@ async function readSelection() {
 
   for (const node of selectedNodes([...selected].reverse())) {
     const spans = cachedSpans(node.id);
+    if (node.type === 'TEXT' || node.type === 'TEXT_PATH') spans.push(...storedTextSpans(node));
     const usable = () => !node.removed && !node.locked && node.visible;
     const track = (task: Promise<void> | void) => { if (task) pending.push(task); };
 
@@ -307,7 +463,7 @@ async function readSelection() {
 
   if (pending.length) await Promise.all(pending);
   if (current !== session || !sameSelection()) return;
-  restoreColorState();
+  restoreColorState(protectedCount > 0);
   for (const slot of slots) {
     if (!slot.hasColor) continue;
     mapPaintColors(slot.resolved, (color, alias) => {
@@ -319,9 +475,15 @@ async function readSelection() {
       return color;
     });
   }
+  const firstImage = imageRecords[0];
+  const imageEdit = firstImage && imageRecords.every(record => sameImageEdit(record.applied, firstImage.applied)) ? {
+    applied: firstImage.applied,
+    draft: firstImage.draft && imageRecords.every(record => record.draft && sameImageEdit(record.draft, firstImage.draft!))
+      ? firstImage.draft : undefined,
+  } : undefined;
   post({
     type: 'selection', session, swatches: [...swatches.values()], images: [...images.values()], protectedCount, editProtected,
-    hasOriginals: selectionHasOriginals(), edit: currentEdit,
+    hasOriginals: selectionHasOriginals(), edit: currentEdit, imageEdit,
   });
 }
 
@@ -397,6 +559,23 @@ async function render(edit?: Edit) {
     editProtected ? paint => figma.variables.setBoundVariableForPaint(paint, 'color', null) : undefined);
     return paints === slot.resolved ? slot.original : { paints, style: '' };
   }, (_slot, saved) => Boolean(edit || saved));
+  if (!edit) {
+    for (const slot of slots) {
+      if (slot.unavailable || !slot.images.size) continue;
+      const live = slot.read();
+      if (!live || JSON.stringify(live) !== slot.expected) continue;
+      for (const [index, record] of slot.images) {
+        if (record.result === record.source && sameImageEdit(record.applied, neutralImage) && !record.draft) continue;
+        const paint = live.paints[index];
+        if (paint?.type !== 'IMAGE' || paint.imageHash !== record.source) continue;
+        const key = imageDataKey(slot.part, index);
+        const change = pendingChanges.get(slot) ?? { slot, before: live, after: live, original: slot.original };
+        (change.images ??= []).push({ key, before: record });
+        pendingChanges.set(slot, change);
+        writeNodeData(slot.node, key);
+      }
+    }
+  }
   warnSkipped(skipped);
 }
 
@@ -432,7 +611,7 @@ function previewImages(job: number) {
       const live = slot.read();
       if (!live || JSON.stringify(live) !== slot.expected) continue;
       const original = imageDraft.get(slot) ?? live;
-      const paints = replaceImageHashes(original.paints, replacements);
+      const paints = replaceImageHashes(original.paints, replacements, index => slot.images.get(index)?.source);
       if (!imageDraft.has(slot) && paints === original.paints) continue;
       slot.write(paints);
       slot.expected = JSON.stringify(slot.read());
@@ -472,25 +651,51 @@ function storeImage(message: Extract<UIMessage, { type: 'store-image' }>) {
   post({ type: 'image-stored', session, request: message.request, ok });
 }
 
-async function applyImages(job: number) {
+async function applyImages(job: number, edit: ImageAdjustments) {
   restoreImageDraft();
   const replacements = stagedImages?.job === job ? stagedImages.replacements : new Map<string, ImageReplacement>();
   stagedImages = undefined;
   checkpoint();
-  const { updated, skipped } = await writeSelection(
-    (_slot, live) => ({ ...live, paints: replaceImageHashes(live.paints, replacements) }),
-    slot => !slot.original.style && slot.original.paints.some(paint =>
-      paint.type === 'IMAGE' && paint.visible !== false && Boolean(paint.imageHash && replacements.has(paint.imageHash))),
+  const { skipped } = await writeSelection(
+    (slot, live) => ({ ...live, paints: replaceImageHashes(live.paints, replacements, index => slot.images.get(index)?.source) }),
+    slot => slot.images.size > 0,
   );
+  const changed = new Set<string>();
+  for (const slot of slots) {
+    if (slot.unavailable || (!sameSelection() && !pendingChanges.has(slot))) continue;
+    const live = slot.read();
+    if (!live || JSON.stringify(live) !== slot.expected) continue;
+    for (const [index, record] of slot.images) {
+      const replacement = replacements.get(record.source);
+      const paint = live.paints[index];
+      if (!replacement || paint?.type !== 'IMAGE' || paint.imageHash !== replacement.hash) continue;
+      const key = imageDataKey(slot.part, index);
+      const next = { ...record, result: replacement.hash, applied: edit, draft: undefined };
+      const before: ImageRecord = { ...record, draft: undefined };
+      const change = pendingChanges.get(slot) ?? { slot, before: live, after: live, original: slot.original };
+      (change.images ??= []).push({ key, before, after: next });
+      pendingChanges.set(slot, change);
+      writeNodeData(slot.node, key, next);
+      changed.add(slot.nodeId);
+    }
+  }
+  const updated = changed.size;
   post({ type: 'images-applied', session, updated, skipped });
   if (updated) await readSelection();
 }
 
+function sameEdit(before: Edit, after: Edit) {
+  const entries = Object.entries(before.targets);
+  return JSON.stringify(before.adjustments) === JSON.stringify(after.adjustments) &&
+    entries.length === Object.keys(after.targets).length &&
+    entries.every(([id, target]) => JSON.stringify(target) === JSON.stringify(after.targets[id]));
+}
+
 function checkpoint() {
-  const edited = JSON.stringify(initialEdit ?? neutralEdit) !== JSON.stringify(currentEdit ?? neutralEdit);
+  const edited = !sameEdit(initialEdit ?? neutralEdit, currentEdit ?? neutralEdit);
   if (!pendingChanges.size && !edited) return;
   const changes = [...pendingChanges.values()].filter(change =>
-    JSON.stringify(change.before) !== JSON.stringify(change.after));
+    change.images?.length || JSON.stringify(change.before) !== JSON.stringify(change.after));
   if (changes.length || edited) {
     let color: Step['color'];
     if (edited) {
@@ -498,7 +703,7 @@ function checkpoint() {
       const paints: ColorState['paints'] = new Map();
       for (const slot of slots) {
         if (!slot.hasColor || slot.unavailable) continue;
-        const { original, resolved, expected, read } = slot;
+        const { node, part, original, resolved, expected, read } = slot;
         const key = paintKey(slot.nodeId, slot.part);
         const prior = savedColors.get(key);
         const change = pendingChanges.get(slot);
@@ -507,15 +712,21 @@ function checkpoint() {
           state: prior?.paints.get(key)?.expected === previousPaint ? prior : undefined,
           expected: previousPaint,
         });
-        paints.set(key, { original, resolved, expected, read });
+        paints.set(key, { node, part, original, resolved, expected, read });
       }
-      const after = { edit: currentEdit, protectedColors: editProtected, paints };
+      const signature = Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
+      const after = { edit: currentEdit, protectedColors: editProtected, signature, paints };
       color = { before, after };
-      for (const key of paints.keys()) savedColors.set(key, after);
+      for (const slot of slots) {
+        const key = paintKey(slot.nodeId, slot.part);
+        if (!paints.has(key)) continue;
+        savedColors.set(key, after);
+        saveColorRecord(slot.node, slot.part, after);
+      }
     }
     past.push({ color, changes });
     recordEditedLayers(changes);
-    if (changes.length) figma.commitUndo();
+    if (changes.length || color?.after.paints.size) figma.commitUndo();
     if (past.length > 60) past.shift();
     future.length = 0;
   }
@@ -530,9 +741,10 @@ function restoreColorHistory(color: NonNullable<Step['color']>, undo: boolean) {
     const previous = undo ? color.after : prior?.state;
     const next = undo ? prior?.state : color.after;
     const expected = undo ? prior?.expected : paint.expected;
-    if (savedColors.get(key) !== previous || JSON.stringify(paint.read()) !== expected) continue;
+    if (savedColors.get(key)?.signature !== previous?.signature || JSON.stringify(paint.read()) !== expected) continue;
     if (next) savedColors.set(key, next);
     else savedColors.delete(key);
+    saveColorRecord(paint.node, paint.part, next);
     restored = true;
   }
   return restored;
@@ -555,6 +767,7 @@ async function restoreHistory(undo: boolean) {
         const live = slot.read();
         if (!live || JSON.stringify(live) !== JSON.stringify(expected)) continue;
         await writePaints(slot, undo ? before : after, live, original);
+        for (const image of change.images ?? []) writeNodeData(slot.node, image.key, undo ? image.before : image.after);
         applied.push(change);
       } catch {
         // Deleted or newly protected layers cannot be restored.
@@ -564,7 +777,7 @@ async function restoreHistory(undo: boolean) {
     const restored = step.color && restoreColorHistory(step.color, undo);
     if (!applied.length && !restored) continue;
 
-    if (applied.length) figma.commitUndo();
+    if (applied.length || restored) figma.commitUndo();
     destination.push({ ...step, changes: applied });
     await readSelection();
     warnSkipped(skipped);
@@ -611,7 +824,10 @@ figma.ui.onmessage = (message: UIMessage) => {
         storeImage(message);
         break;
       case 'apply-images':
-        await applyImages(message.job);
+        await applyImages(message.job, message.edit ?? neutralImage);
+        break;
+      case 'remember-image-draft':
+        rememberImageDraft(message.edit);
         break;
       case 'preview-images':
         previewImages(message.job);

@@ -1,4 +1,4 @@
-import { adjustColor, fromRgb, neutral, shiftHsl, toRgb } from './color.ts';
+import { adjustColor, fromRgb, neutral, shiftHsl, toRgb, type Color } from './color.ts';
 
 export type ImageAdjustments = {
   hue: number;
@@ -14,8 +14,18 @@ export const neutralImage: ImageAdjustments = {
   hue: 0, saturation: 0, value: 0, brightness: 0, contrast: 0, exposure: 0, colorize: false,
 };
 
+export function sameImageEdit(a: ImageAdjustments, b: ImageAdjustments) {
+  return (Object.keys(neutralImage) as (keyof ImageAdjustments)[]).every(key => a[key] === b[key]);
+}
+
 export function imageHasChanges(edit: ImageAdjustments): boolean {
   return Object.values(edit).some(Boolean);
+}
+
+export function imageColorPosition(color: Color, { hue, saturation, value, colorize }: ImageAdjustments) {
+  if (!colorize) return shiftHsl(fromRgb(color, 'HSB'), hue, saturation, value);
+  const level = color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722;
+  return shiftHsl({ h: hue, s: saturation / 100, level }, 0, 0, value);
 }
 
 export function rasterTransform(edit: ImageAdjustments) {
@@ -42,10 +52,7 @@ export function rasterTransform(edit: ImageAdjustments) {
         continue;
       }
       const color = { r: source[i] / 255, g: source[i + 1] / 255, b: source[i + 2] / 255 };
-      const position = colorize
-        ? { h: hue, s: saturation / 100, level: color.r * 0.2126 + color.g * 0.7152 + color.b * 0.0722 }
-        : fromRgb(color, 'HSB');
-      const edited = toRgb(shiftHsl(position, colorize ? 0 : hue, colorize ? 0 : saturation, value), colorize ? 'HSL' : 'HSB');
+      const edited = toRgb(imageColorPosition(color, edit), colorize ? 'HSL' : 'HSB');
       output[i] = toned(edited.r);
       output[i + 1] = toned(edited.g);
       output[i + 2] = toned(edited.b);
