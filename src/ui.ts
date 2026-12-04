@@ -3,13 +3,16 @@ import {
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { previewColor, type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
-import { moveLinked, project, swatchState, unproject, wheelColors, type WheelMode } from './wheel.ts';
+import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
 }
 
 const wheel = element('wheel');
+const wheelDisc = element('wheel-disc');
+const wheelFade = element('wheel-fade');
+const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
 const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
@@ -27,7 +30,15 @@ const editorError = element('editor-error');
 const selector = element<HTMLSelectElement>('format');
 
 const paintUI = new Map<string, { marker: HTMLButtonElement; swatch: HTMLButtonElement }>();
-const ranges = new Map<Adjustment, { range: HTMLInputElement; input: HTMLInputElement }>();
+type Tone = Extract<Adjustment, 'brightness' | 'contrast' | 'exposure'>;
+type Control = { row: HTMLElement; setValue(value: number): void };
+const wheelFields = new Map<keyof HueColor, Control>();
+const toneFields = new Map<Tone, Control>();
+const wheelControls = {
+  h: { label: 'Hue', min: 0, max: 360, step: 0.1, unit: '°' },
+  s: { label: 'Saturation', min: 0, max: 100, step: 0.1, unit: '%' },
+  level: { label: 'Value', min: 0, max: 100, step: 0.1, unit: '%' },
+};
 let session = 0;
 let swatches: Swatch[] = [];
 let active = '';
@@ -38,11 +49,13 @@ let hasOriginals = false;
 let mode: WheelMode = 'saturation';
 let locked = false;
 let validDraft = true;
+let wheelAnimation: Animation | undefined;
 
 type Movement = {
   positions: Map<string, HueColor>;
   previous: Record<string, Target>;
   mode: WheelMode;
+  linked: boolean;
 };
 let colorDraft: { id: string; initial: Color; color: Color; previous?: Target } | undefined;
 let drag: {
@@ -87,8 +100,8 @@ function loadEdit(value?: Edit) {
 }
 
 function render() {
-  const currentEdit = edit();
-  let activePosition = { h: 0, s: 0.75, level: 0.84 };
+  const currentEdit = wheelEdit(edit());
+  let activePosition: HueColor | undefined;
   for (const source of swatches) {
     const { id, count } = source;
     const { color, position } = swatchState(source, currentEdit);
@@ -115,7 +128,7 @@ function render() {
     }
   }
 
-  const colors = wheelColors(activePosition, mode);
+  const colors = wheelColors(activePosition ?? { h: 0, s: 0.75, level: 0.84 }, mode);
   wheel.style.setProperty('--wheel-center', colors.center);
   wheel.style.setProperty('--wheel-rim', colors.rim.join(', '));
 
@@ -130,17 +143,11 @@ function render() {
   resetButton.disabled = !available || !hasOriginals &&
     !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
 
-  for (const [key, { range, input }] of ranges) {
-    const value = adjustments[key];
-    const { min, max } = controls[key];
-    const percent = (value - min) / (max - min) * 100;
-    range.value = String(value);
-    range.setAttribute('aria-valuenow', range.value);
-    range.toggleAttribute('data-adjusted', value !== 0);
-    range.style.setProperty('--fill-start', `${Math.min(50, percent)}%`);
-    range.style.setProperty('--fill-end', `${Math.max(50, percent)}%`);
-    if (input !== document.activeElement) input.value = range.value;
+  for (const [key, field] of wheelFields) {
+    const value = activePosition?.[key] ?? 0;
+    field.setValue(key === 'h' ? value : value * 100);
   }
+  for (const [key, field] of toneFields) field.setValue(adjustments[key]);
 }
 
 function activate(id: string) {
@@ -149,42 +156,79 @@ function activate(id: string) {
 }
 
 function setTarget(id: string, color: Color) {
-  targets[id] = { color, anchor: { ...adjustments } };
+  targets[id] = { color, anchor: wheelEdit(edit()).adjustments };
   render();
   requestPreview();
 }
 
 function activeColor(id = active): Color | undefined {
   const item = swatches.find(swatch => swatch.id === id);
-  return item && previewColor(item.color, item.id, edit());
+  return item && previewColor(item.color, item.id, wheelEdit(edit()));
+}
+
+function stopWheelMotion() {
+  wheelAnimation?.cancel();
+  wheelAnimation = undefined;
+  wheel.removeAttribute('data-mode-transition');
+}
+
+function animateWheelMode() {
+  if (reduceMotion.matches) return;
+  wheelFade.style.backgroundImage = getComputedStyle(wheelDisc).backgroundImage;
+  wheel.setAttribute('data-mode-transition', '');
+  const opacity = getComputedStyle(wheelDisc).opacity;
+  const animation = wheelFade.animate([{ opacity }, { opacity: 0 }], { duration: 180, easing: 'ease-out' });
+  wheelAnimation = animation;
+  animation.onfinish = () => {
+    if (wheelAnimation === animation) stopWheelMotion();
+  };
 }
 
 for (const button of modes) {
   button.addEventListener('click', () => {
+    if (mode === button.value || drag) return;
+    stopWheelMotion();
+    animateWheelMode();
     mode = button.value as WheelMode;
     wheel.setAttribute('aria-label', mode === 'saturation' ? 'Hue and saturation wheel' : 'Hue and HSB brightness wheel');
     for (const tab of modes) tab.setAttribute('aria-pressed', String(button === tab));
     render();
   });
 }
+
+function showLock() {
+  lock.setAttribute('aria-pressed', String(drag?.movement.linked ?? locked));
+}
+
 lock.addEventListener('click', () => {
+  if (drag) return;
   locked = !locked;
-  lock.setAttribute('aria-pressed', String(locked));
+  showLock();
 });
 
-function beginMovement(): Movement {
-  const current = edit();
-  const affected = locked ? swatches : swatches.filter(swatch => swatch.id === active);
+function beginMovement(linked = locked, movementMode = mode): Movement {
+  const current = wheelEdit(edit());
+  const affected = linked ? swatches : swatches.filter(swatch => swatch.id === active);
   return {
     positions: new Map(affected.map(swatch => [swatch.id, swatchState(swatch, current).position])),
     previous: { ...targets },
-    mode,
+    mode: movementMode,
+    linked,
   };
+}
+
+function setDragLink(shiftHeld: boolean) {
+  const linked = locked !== shiftHeld;
+  if (!drag || drag.movement.linked === linked) return;
+  // The modifier applies to movement from the current pointer position.
+  drag.movement = beginMovement(linked, drag.movement.mode);
+  showLock();
 }
 
 function move(destination: HueColor, movement: Movement) {
   const source = movement.positions.get(active);
   if (!source) return;
+  const anchor = wheelEdit(edit()).adjustments;
   for (const [id, from] of movement.positions) {
     const position = id === active ? destination : moveLinked(source, destination, from, movement.mode);
     const hue = Math.abs(wrapHue(position.h - from.h + 180) - 180);
@@ -193,7 +237,7 @@ function move(destination: HueColor, movement: Movement) {
       if (movement.previous[id]) targets[id] = movement.previous[id];
       else delete targets[id];
     } else {
-      targets[id] = { color: toRgb(position, 'HSB'), anchor: { ...adjustments }, position };
+      targets[id] = { color: toRgb(position, 'HSB'), anchor, position };
     }
   }
   render();
@@ -215,8 +259,9 @@ function positionColor(event: PointerEvent) {
 wheel.addEventListener('pointerdown', event => {
   const marker = (event.target as HTMLElement).closest<HTMLButtonElement>('.marker');
   if (event.button !== 0 || drag || !active) return;
+  stopWheelMotion();
   if (marker?.dataset.id) activate(marker.dataset.id);
-  const movement = beginMovement();
+  const movement = beginMovement(locked !== event.shiftKey);
   const from = movement.positions.get(active);
   if (!from) return;
 
@@ -231,6 +276,7 @@ wheel.addEventListener('pointerdown', event => {
     started: !marker,
     movement,
   };
+  showLock();
   if (!marker) {
     wheel.setPointerCapture(event.pointerId);
     positionColor(event);
@@ -239,6 +285,7 @@ wheel.addEventListener('pointerdown', event => {
 
 window.addEventListener('pointermove', event => {
   if (!drag || drag.pointer !== event.pointerId) return;
+  setDragLink(event.shiftKey);
   if (!drag.started) {
     if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
     drag.started = true;
@@ -246,13 +293,26 @@ window.addEventListener('pointermove', event => {
   }
   positionColor(event);
 });
-for (const type of ['pointerup', 'pointercancel'] as const) {
+function finishDrag(commit = true) {
+  if (!drag) return;
+  const { pointer, started } = drag;
+  drag = undefined;
+  if (wheel.hasPointerCapture(pointer)) wheel.releasePointerCapture(pointer);
+  showLock();
+  if (commit && started) checkpoint();
+}
+
+for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
   window.addEventListener(type, event => {
-    if (drag?.pointer !== event.pointerId) return;
-    if (drag.started) checkpoint();
-    drag = undefined;
+    if (drag?.pointer === event.pointerId) finishDrag();
   });
 }
+for (const type of ['keydown', 'keyup'] as const) {
+  window.addEventListener(type, event => {
+    if (event.key === 'Shift') setDragLink(event.shiftKey);
+  });
+}
+window.addEventListener('blur', () => finishDrag());
 
 function fillPalette() {
   paintUI.clear();
@@ -304,17 +364,21 @@ function fillPalette() {
   }
 }
 
-function makeControl(key: Adjustment) {
-  const config = controls[key];
+function makeControl(
+  id: string,
+  config: { label: string; min: number; max: number; step: number; unit: string },
+  update: (value: number) => void,
+  commit = checkpoint,
+): Control {
   const row = document.createElement('div');
   row.className = 'control';
 
   const label = document.createElement('label');
-  label.htmlFor = key;
+  label.htmlFor = id;
   label.textContent = config.label;
   const range = document.createElement('input');
   range.type = 'range';
-  range.id = key;
+  range.id = id;
   range.min = String(config.min);
   range.max = String(config.max);
   range.step = String(config.step);
@@ -326,38 +390,69 @@ function makeControl(key: Adjustment) {
   input.min = range.min;
   input.max = range.max;
   input.step = range.step;
-  input.setAttribute('aria-label', `${config.label} value`);
+  input.setAttribute('aria-label', id === 'wheel-level' ? 'HSB value' : `${config.label} value`);
   const unit = document.createElement('span');
   unit.textContent = config.unit;
   readout.append(input, unit);
   row.append(label, range, readout);
 
-  function update(value: number) {
-    if (adjustments[key] === value) return;
-    adjustments[key] = value;
-    render();
-    requestPreview();
-  }
-
   range.addEventListener('input', () => update(range.valueAsNumber));
-  range.addEventListener('change', checkpoint);
+  range.addEventListener('change', commit);
   input.addEventListener('input', () => {
     if (input.value && input.validity.valid) update(input.valueAsNumber);
   });
   input.addEventListener('blur', () => {
-    input.value = String(adjustments[key]);
-    checkpoint();
+    input.value = range.value;
+    commit();
   });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') input.blur();
   });
 
-  ranges.set(key, { range, input });
-  return row;
+  return {
+    row,
+    setValue(value) {
+      const { min, max } = config;
+      const baseline = -min / (max - min) * 100;
+      const percent = (value - min) / (max - min) * 100;
+      range.value = String(Number(value.toFixed(1)));
+      range.setAttribute('aria-valuenow', range.value);
+      range.toggleAttribute('data-adjusted', value !== 0);
+      range.style.setProperty('--track-origin', `${baseline}%`);
+      range.style.setProperty('--fill-start', `${Math.min(baseline, percent)}%`);
+      range.style.setProperty('--fill-end', `${Math.max(baseline, percent)}%`);
+      if (input !== document.activeElement) input.value = range.value;
+    },
+  };
 }
 
-for (const key of ['hue', 'saturation', 'lightness'] as const) element('color-controls').append(makeControl(key));
-for (const key of ['brightness', 'contrast', 'exposure'] as const) element('tone-controls').append(makeControl(key));
+for (const key of ['h', 's', 'level'] as const) {
+  let adjustment: { id: string; session: number; movement: Movement } | undefined;
+  const config = wheelControls[key];
+  const control = makeControl(`wheel-${key}`, config, value => {
+    if (adjustment?.id !== active || adjustment.session !== session) {
+      adjustment = { id: active, session, movement: beginMovement(locked, key === 'level' ? 'brightness' : 'saturation') };
+    }
+    const movement = adjustment.movement;
+    const position = movement.positions.get(active);
+    if (position) move({ ...position, [key]: key === 'h' ? wrapHue(value) : value / 100 }, movement);
+  }, () => {
+    adjustment = undefined;
+    checkpoint();
+  });
+  wheelFields.set(key, control);
+  element('color-controls').append(control.row);
+}
+for (const key of ['brightness', 'contrast', 'exposure'] as const) {
+  const control = makeControl(key, controls[key], value => {
+    if (adjustments[key] === value) return;
+    adjustments[key] = value;
+    render();
+    requestPreview();
+  });
+  toneFields.set(key, control);
+  element('tone-controls').append(control.row);
+}
 element('adjustments').addEventListener('submit', event => event.preventDefault());
 
 const fieldLabels: Record<ColorFormat, string[]> = {
@@ -473,8 +568,8 @@ window.addEventListener('keydown', event => {
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
   event.stopPropagation();
-  if (frame) checkpoint();
-  drag = undefined;
+  if (drag) finishDrag();
+  else if (frame) checkpoint();
   send({ type: key === 'y' || event.shiftKey ? 'redo' : 'undo', session });
 }, { capture: true });
 
@@ -496,7 +591,9 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
 
   clearPreviewRequest();
   if (editor.open) editor.close();
-  colorDraft = drag = undefined;
+  colorDraft = undefined;
+  finishDrag(false);
+  stopWheelMotion();
   session = message.session;
   loadEdit();
   hasOriginals = message.hasOriginals;

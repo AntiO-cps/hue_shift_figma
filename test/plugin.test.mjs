@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { previewColor } from '../src/protocol.ts';
-import { moveLinked, project, swatchState, unproject, wheelColors } from '../src/wheel.ts';
+import { moveLinked, project, swatchState, unproject, wheelColors, wheelEdit } from '../src/wheel.ts';
 
 const compiled = await build({
   entryPoints: ['src/main.ts'],
@@ -227,12 +227,32 @@ test('the saturation wheel follows brightness and the brightness wheel follows s
   assert.equal(wheelColors({ ...position, s: 1 }, 'brightness').rim[0], '#FF0000');
 });
 
-test('linked moves share hue and saturation but keep each follower’s brightness', () => {
+test('linked moves share hue and the selected radial channel', () => {
   const source = { h: 355, s: 0.25, level: 0.6 };
   const destination = { h: 5, s: 0.75, level: 0.9 };
   const follower = { h: 200, s: 0.25, level: 0.4 };
   assert.deepEqual(moveLinked(source, destination, follower, 'saturation'), { h: 210, s: 0.75, level: 0.4 });
-  assert.deepEqual(moveLinked(source, destination, follower, 'brightness'), { h: 210, s: 0.25, level: 0.4 });
+  const increases = moveLinked(source, destination, follower, 'brightness');
+  assert.equal(increases.h, 210);
+  assert.equal(increases.s, 0.25);
+  assert.ok(Math.abs(increases.level - 0.7) < 0.000001);
+
+  const clamped = moveLinked(source, { ...destination, level: 1 }, { ...follower, level: 0.8 }, 'brightness');
+  assert.equal(clamped.level, 1);
+});
+
+test('wheel color edits and tone adjustments compose without moving the wheel position', () => {
+  const swatch = { id: '#FF0000', color: parseHex('#FF0000'), count: 1 };
+  const color = parseHex('#0055AA');
+  const changes = edit({ brightness: 15, exposure: -0.3 }, {
+    [swatch.id]: { color, anchor: neutral },
+  });
+  assert.ok(!sameColor(previewColor(swatch.color, swatch.id, changes), color));
+  const wheelColor = swatchState(swatch, wheelEdit(changes));
+  assert.deepEqual(wheelColor.color, color);
+  assert.deepEqual(wheelColor.position, { h: 210, s: 1, level: 170 / 255 });
+  assert.equal(changes.adjustments.brightness, 15);
+  assert.equal(changes.adjustments.exposure, -0.3);
 });
 
 test('black retains hue and saturation so raising its brightness can reveal the chosen color', () => {

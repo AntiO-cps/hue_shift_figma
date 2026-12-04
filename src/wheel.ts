@@ -4,6 +4,10 @@ import { previewColor, type Edit, type Swatch } from './protocol.ts';
 export type WheelMode = 'saturation' | 'brightness';
 type Point = { x: number; y: number };
 
+export function wheelEdit(edit: Edit): Edit {
+  return { ...edit, adjustments: { ...edit.adjustments, brightness: 0, contrast: 0, exposure: 0 } };
+}
+
 export function swatchState({ id, color: original }: Swatch, edit: Edit) {
   const color = previewColor(original, id, edit);
   const position = fromRgb(color, 'HSB');
@@ -53,6 +57,6 @@ export function moveLinked(
   return {
     h: wrapHue(follower.h + destination.h - source.h),
     s: mode === 'saturation' ? clamp(follower.s + destination.s - source.s) : follower.s,
-    level: follower.level,
+    level: mode === 'brightness' ? clamp(follower.level + destination.level - source.level) : follower.level,
   };
 }

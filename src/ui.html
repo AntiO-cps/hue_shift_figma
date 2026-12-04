@@ -13,11 +13,12 @@
         <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
         <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
       </div>
-      <button type="button" class="icon-button" id="lock" aria-label="Link hue and saturation" aria-pressed="false" title="Link hue and saturation">
-        <span class="lock-icon" aria-hidden="true"></span>
+      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="false" title="Link color nodes · Hold Shift to toggle while dragging">
+        <!-- mdi:lock-open-variant-outline -->
+        <!-- mdi:lock-outline -->
       </button>
       <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
-        <span class="reset-icon" aria-hidden="true"></span>
+        <!-- mdi:restart -->
       </button>
     </header>
 
@@ -25,31 +26,28 @@
       <section class="palette" aria-label="Selection colors">
         <div class="wheel-stage">
           <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
-            <div class="wheel-disc"></div>
+            <div class="wheel-disc" id="wheel-disc"></div>
+            <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
             <div class="wheel-grid"></div>
             <div class="wheel-center"></div>
             <div class="needle" id="needle" hidden></div>
             <div class="wheel-markers" id="markers"></div>
           </div>
-          <span class="axis axis-top" aria-hidden="true">0°</span>
-          <span class="axis axis-right" aria-hidden="true">90°</span>
-          <span class="axis axis-bottom" aria-hidden="true">180°</span>
-          <span class="axis axis-left" aria-hidden="true">270°</span>
         </div>
         <div class="palette-bar">
           <span class="empty" id="empty" role="status">Select a layer</span>
           <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
           <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
             <span class="hex-text" id="current-hex">—</span>
-            <span class="edit-icon" aria-hidden="true"></span>
+            <!-- mdi:pencil-outline -->
           </button>
         </div>
         <div class="notice" id="notice" role="status" hidden></div>
       </section>
 
       <form class="adjustments" id="adjustments">
-        <fieldset id="color-controls" aria-label="Color" disabled></fieldset>
-        <fieldset id="tone-controls" aria-label="Tone" disabled></fieldset>
+        <fieldset id="color-controls" disabled><legend>Wheel Color</legend></fieldset>
+        <fieldset id="tone-controls" disabled><legend>Tone</legend></fieldset>
       </form>
     </div>
 
@@ -60,14 +58,17 @@
       <header class="editor-header">
         <div class="editor-preview" id="editor-preview" aria-hidden="true"></div>
         <h2 id="editor-title">Edit color</h2>
-        <select id="format" aria-label="Color format">
-          <option>HEX</option>
-          <option>HSB</option>
-          <option>RGB</option>
-          <option>HSL</option>
-        </select>
+        <div class="format-select">
+          <select id="format" aria-label="Color format">
+            <option>HEX</option>
+            <option>HSB</option>
+            <option>RGB</option>
+            <option>HSL</option>
+          </select>
+          <!-- mdi:chevron-down -->
+        </div>
         <button type="button" class="icon-button close-button" id="close-editor" aria-label="Close color editor" title="Close">
-          <span class="close-icon" aria-hidden="true"></span>
+          <!-- mdi:close -->
         </button>
       </header>
       <div class="editor-fields" id="editor-fields"></div>
