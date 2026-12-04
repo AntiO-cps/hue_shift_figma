@@ -1,5 +1,5 @@
 {
-  "name": "Hue Shift · 色彩调整",
+  "name": "Hue Shift",
   "id": "1578986315037696001",
   "api": "1.0.0",
   "main": "dist/code.js",

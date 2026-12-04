@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { previewColor } from '../src/protocol.ts';
+import { moveLinked, project, swatchPosition, unproject } from '../src/wheel.ts';
 
 const compiled = await build({
   entryPoints: ['src/main.ts'],
@@ -136,24 +137,98 @@ test('preview recolors fills, strokes and gradient stops without losing paint me
   assert.equal(plugin.undoSteps, 0);
 });
 
-test('apply sets a new baseline and a selection switch rejects stale UI edits', () => {
+test('selection changes keep originals available and reject stale UI edits', () => {
   const first = shape('first', [solid('#FF0000')]);
   const second = shape('second', [solid('#12ABDE')]);
   const plugin = runPlugin([first]);
 
   const firstSession = plugin.message.session;
-  plugin.send('apply', edit({ hue: 120 }));
-  assert.equal(plugin.undoSteps, 1);
-  assert.equal(plugin.message.swatches[0].id, '#00FF00');
-
-  const secondSession = plugin.message.session;
   plugin.send('preview', edit({ hue: 120 }));
+  plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+
   plugin.select([second]);
-  assert.equal(toHex(first.fills[0].color), '#0000FF');
-  assert.equal(plugin.undoSteps, 2);
-  for (const id of [firstSession, secondSession]) plugin.send('preview', edit({ brightness: 100 }), id);
+  assert.equal(plugin.undoSteps, 1);
+  plugin.send('preview', edit({ brightness: 100 }), firstSession);
   assert.equal(toHex(second.fills[0].color), '#12ABDE');
-  assert.equal(plugin.message.swatches[0].id, '#12ABDE');
+
+  plugin.select([first]);
+  assert.equal(plugin.message.hasOriginals, true);
+  assert.equal(plugin.message.swatches[0].id, '#00FF00');
+  plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(toHex(first.fills[0].color), '#0000FF');
+  plugin.send('reset');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+});
+
+test('undo groups live writes, redo restores the edit, and reset can be undone', () => {
+  const first = shape('first', [solid('#FF0000')]);
+  const plugin = runPlugin([first]);
+  plugin.send('preview', edit({ hue: 70 }));
+  plugin.send('preview', edit({ hue: 100 }));
+  plugin.send('checkpoint', edit({ hue: 120 }));
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+
+  plugin.send('undo');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+  assert.equal(plugin.message.type, 'edit');
+  assert.equal(plugin.message.hasOriginals, false);
+  plugin.send('redo');
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+  assert.equal(plugin.message.edit.adjustments.hue, 120);
+
+  plugin.send('reset');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+  plugin.send('undo');
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+  assert.equal(plugin.message.hasOriginals, true);
+  plugin.send('redo');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+});
+
+test('undo remains usable after changing selection and preserves manual changes', () => {
+  const first = shape('first', [solid('#FF0000')]);
+  const second = shape('second', [solid('#123456')]);
+  const plugin = runPlugin([first]);
+  plugin.send('checkpoint', edit({ hue: 120 }));
+  plugin.select([second]);
+  plugin.send('undo');
+  assert.equal(toHex(first.fills[0].color), '#FF0000');
+  assert.equal(toHex(second.fills[0].color), '#123456');
+  plugin.send('redo');
+  assert.equal(toHex(first.fills[0].color), '#00FF00');
+  first.fills = [solid('#332211')];
+  plugin.send('undo');
+  assert.equal(toHex(first.fills[0].color), '#332211');
+});
+
+test('the three views map hue and their active axis in both directions', () => {
+  const position = { h: 270, s: 0.25, level: 0.75 };
+  assert.deepEqual(project(position, 'saturation'), { x: 0.75, y: 0.75 });
+  assert.deepEqual(project(position, 'lightness'), { x: 0.75, y: 0.25 });
+  for (const mode of ['wheel', 'saturation', 'lightness']) {
+    const result = unproject(project(position, mode), position, mode);
+    for (const key of Object.keys(position)) assert.ok(Math.abs(result[key] - position[key]) < 0.000001);
+  }
+  assert.equal(unproject({ x: 0.4, y: 0 }, position, 'lightness').level, 1);
+});
+
+test('locked drags apply shared hue and saturation deltas without shifting other lightness values', () => {
+  const source = { h: 355, s: 0.25, level: 0.6 };
+  const destination = { h: 5, s: 0.75, level: 0.9 };
+  const follower = { h: 200, s: 0.25, level: 0.4 };
+  assert.deepEqual(moveLinked(source, destination, follower, 'wheel'), { h: 210, s: 0.75, level: 0.4 });
+  assert.deepEqual(moveLinked(source, destination, follower, 'saturation'), { h: 210, s: 0.75, level: 0.4 });
+  assert.deepEqual(moveLinked(source, destination, follower, 'lightness'), { h: 210, s: 0.25, level: 0.4 });
+});
+
+test('black and white retain the hue and saturation chosen through the wheel', () => {
+  const swatch = { id: '#000000', color: parseHex('#000000'), count: 1 };
+  const position = { h: 120, s: 0.5, level: 0 };
+  const target = { color: swatch.color, anchor: neutral, position };
+  assert.deepEqual(swatchPosition(swatch, edit({}, { [swatch.id]: target })), position);
+  const lit = previewColor(swatch.color, swatch.id, edit({ lightness: 50 }, { [swatch.id]: target }));
+  assert.equal(toHex(lit), '#40BF40');
 });
 
 test('reset does not replace an external paint change', () => {
@@ -189,6 +264,36 @@ test('mixed text changes only editable runs and skips stale text ranges', async 
   text.characters = 'CB';
   plugin.send('reset');
   assert.equal(toHex(textPaints[0][0].color), '#0000FF');
+});
+
+test('returning to a recolored text layer restores original runs after Figma merges them', async () => {
+  const paints = [[solid('#FF0000')], [solid('#0000FF')]];
+  const text = shape('text', mixed, {
+    type: 'TEXT',
+    characters: 'AB',
+    getStyledTextSegments() {
+      if (this.fills !== mixed) return [{ fills: this.fills, fillStyleId: '', start: 0, end: 2 }];
+      return paints.map((fills, start) => ({ fills, fillStyleId: '', start, end: start + 1 }));
+    },
+    getRangeFills: start => paints[start],
+    getRangeFillStyleId: () => '',
+    setRangeFills(start, _end, value) {
+      paints[start] = value;
+      this.fills = toHex(paints[0][0].color) === toHex(paints[1][0].color) ? value : mixed;
+    },
+    getRangeAllFontNames: () => [{ family: 'Inter', style: 'Regular' }],
+  });
+  const plugin = runPlugin([text]);
+  await new Promise(resolve => setImmediate(resolve));
+  plugin.send('checkpoint', edit({ saturation: -100 }));
+  assert.notEqual(text.fills, mixed);
+  plugin.select([]);
+  plugin.select([text]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(plugin.message.hasOriginals, true);
+  plugin.send('reset');
+  assert.equal(toHex(paints[0][0].color), '#FF0000');
+  assert.equal(toHex(paints[1][0].color), '#0000FF');
 });
 
 test('manifest uses local outputs and forbids network access', async () => {

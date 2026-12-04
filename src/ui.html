@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -8,15 +8,24 @@
 </head>
 <body>
   <main class="panel">
-    <header class="status-bar">
-      <span class="selection-status" id="selection-status" aria-live="polite">正在读取选区</span>
-      <span class="live" id="live" hidden>实时预览</span>
+    <header class="toolbar">
+      <div class="modes" role="group" aria-label="Color view">
+        <button type="button" value="wheel" aria-pressed="true">Wheel</button>
+        <button type="button" value="saturation" aria-pressed="false">Saturation</button>
+        <button type="button" value="lightness" aria-pressed="false">Lightness</button>
+      </div>
+      <button type="button" class="icon-button" id="lock" aria-label="Link hue and saturation" aria-pressed="false" title="Link hue and saturation">
+        <span class="lock-icon" aria-hidden="true"></span>
+      </button>
+      <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
+        <span class="reset-icon" aria-hidden="true"></span>
+      </button>
     </header>
 
     <div class="workspace">
-      <section class="palette" aria-label="选区颜色">
-        <div class="wheel-stage">
-          <div class="wheel" id="wheel" aria-label="色相与饱和度色轮">
+      <section class="palette" aria-label="Selection colors">
+        <div class="wheel-stage" id="wheel-stage" data-mode="wheel">
+          <div class="wheel" id="wheel" aria-label="Hue and saturation wheel">
             <div class="wheel-disc"></div>
             <div class="wheel-grid"></div>
             <div class="wheel-center"></div>
@@ -27,10 +36,13 @@
           <span class="axis axis-right" aria-hidden="true">90°</span>
           <span class="axis axis-bottom" aria-hidden="true">180°</span>
           <span class="axis axis-left" aria-hidden="true">270°</span>
+          <div class="plot-axis" aria-hidden="true"><span>100</span><span>50</span><span>0</span></div>
+          <div class="plot-hue" aria-hidden="true"><span>0°</span><span>180°</span><span>360°</span></div>
         </div>
         <div class="palette-bar">
-          <div class="swatches" id="swatches" aria-label="选区色板"></div>
-          <button type="button" class="hex-button" id="open-editor" title="编辑色值" disabled>
+          <span class="empty" id="empty" role="status">Select a layer</span>
+          <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
+          <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
             <span class="hex-text" id="current-hex">—</span>
             <span class="edit-icon" aria-hidden="true"></span>
           </button>
@@ -39,35 +51,30 @@
       </section>
 
       <form class="adjustments" id="adjustments">
-        <fieldset id="color-controls" disabled><legend>颜色</legend></fieldset>
-        <fieldset id="tone-controls" disabled><legend>色调</legend></fieldset>
+        <fieldset id="color-controls" aria-label="Color" disabled></fieldset>
+        <fieldset id="tone-controls" aria-label="Tone" disabled></fieldset>
       </form>
     </div>
 
-    <footer class="actions">
-      <button type="button" class="reset-button" id="reset" disabled>重置</button>
-      <button type="button" class="apply-button" id="apply" disabled>应用</button>
-    </footer>
   </main>
 
   <dialog id="color-editor" aria-labelledby="editor-title">
     <form id="editor-form">
       <header class="editor-header">
         <div class="editor-preview" id="editor-preview" aria-hidden="true"></div>
-        <h2 id="editor-title">设置色值</h2>
-        <select id="format" aria-label="色值格式">
+        <h2 id="editor-title">Edit color</h2>
+        <select id="format" aria-label="Color format">
           <option>HEX</option>
           <option>HSB</option>
           <option>RGB</option>
           <option>HSL</option>
         </select>
+        <button type="button" class="icon-button close-button" id="close-editor" aria-label="Close color editor" title="Close">
+          <span class="close-icon" aria-hidden="true"></span>
+        </button>
       </header>
       <div class="editor-fields" id="editor-fields"></div>
       <p class="editor-error" id="editor-error" role="status"></p>
-      <footer class="editor-actions">
-        <button type="button" class="reset-button" id="cancel-editor">取消</button>
-        <button type="submit" class="apply-button" id="confirm-editor">确定</button>
-      </footer>
     </form>
   </dialog>
   <!-- script -->

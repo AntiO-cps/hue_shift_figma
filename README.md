@@ -1,28 +1,32 @@
-# Hue Shift · 色彩调整
+# Hue Shift
 
-在 Figma Design 中通过色轮和滑块调整选区颜色。画布会在拖动或输入有效色值时即时更新。
+Edit selection colors directly on the Figma Design canvas.
 
-## 安装
+## Install
 
-本目录已经构建时，可直接在 Figma 桌面端选择 **Plugins → Development → Import plugin from manifest…**，打开项目根目录的 `manifest.json`。之后从 **Plugins → Development → Hue Shift · 色彩调整** 运行。
+In Figma Desktop, choose **Plugins → Development → Import plugin from manifest…** and select the root `manifest.json`. Start **Hue Shift** from the same menu.
 
-从 Git 检出项目或修改源码后，使用 Node.js 22.18 或更新版本重新构建：
+Build the plugin after checking out the source or changing it. Use Node.js 22.18 or later.
 
 ```sh
 npm ci
 npm run build
 ```
 
-## 操作
+## Use
 
-1. 在 Figma 中选择一个或多个图层。可见、未锁定的子图层也会参与调整。
-2. 拖动滑块或输入数值，对所有可编辑颜色调整色相、饱和度、明度、亮度、对比度和曝光。明度使用 HSL，曝光以 EV 为单位。
-3. 拖动色轮节点调整对应颜色的色相和饱和度。双击节点、双击色板或点击右侧色值，可用 HEX、HSB、RGB、HSL 设置颜色。选区中相同 HEX 的颜色共用一个节点。
-4. 点击 **重置** 恢复到本轮调整开始时的颜色。点击 **应用** 设置新的基线，并在 Figma 中创建撤销点。切换选区或关闭插件时，已预览的颜色会保留。
+- **Wheel** shows hue around the circle and saturation from its center to the edge. The wheel uses the selected swatch’s HSL lightness.
+- **Saturation** and **Lightness** put hue on the horizontal axis and the named property on the vertical axis. A drag keeps the third HSL property fixed.
+- Use the lock to move the selection’s hue and saturation together. In Lightness view, the horizontal hue movement is linked and the vertical lightness movement affects the active swatch.
+- Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Valid inputs update the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
+- Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
+- Use the reset icon to restore the selected colors to their original values from this plugin run. The cache survives selection changes until you close the plugin.
 
-插件处理纯色填充、描边、渐变色标和可编辑的文字颜色，保留原有透明度与渐变位置。与颜色变量或样式关联的颜色会被跳过。图片像素和图层效果属于其他调整范围。
+Hue Shift changes editable solid fills, strokes, text fills and gradient stops. It preserves opacity, gradient positions, styles and variable bindings.
 
-## 验证
+The build embeds the Latin variable versions of [Manrope](https://fonts.google.com/specimen/Manrope) and [JetBrains Mono](https://fonts.google.com/specimen/JetBrains+Mono). Their SIL Open Font Licenses are in `src/fonts`.
+
+## Verify
 
 ```sh
 npm run typecheck

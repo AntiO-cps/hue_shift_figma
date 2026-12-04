@@ -1,11 +1,17 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import { build } from 'esbuild';
 
 await mkdir('dist', { recursive: true });
 
-const [template, css, { outputFiles: [script] }] = await Promise.all([
+const [template, styles, script] = await Promise.all([
   readFile('src/ui.html', 'utf8'),
-  readFile('src/ui.css', 'utf8'),
+  build({
+    entryPoints: ['src/ui.css'],
+    bundle: true,
+    loader: { '.woff2': 'dataurl' },
+    target: 'chrome100',
+    write: false,
+  }),
   build({
     entryPoints: ['src/ui.ts'],
     bundle: true,
@@ -20,8 +26,10 @@ const [template, css, { outputFiles: [script] }] = await Promise.all([
     target: 'es2017',
     outfile: 'dist/code.js',
   }),
+  copyFile('src/fonts/OFL-Manrope.txt', 'dist/OFL-Manrope.txt'),
+  copyFile('src/fonts/OFL-JetBrains-Mono.txt', 'dist/OFL-JetBrains-Mono.txt'),
 ]);
 
 await writeFile('dist/ui.html', template
-  .replace('<!-- styles -->', () => '<style>' + css + '</style>')
-  .replace('<!-- script -->', () => '<script>' + script.text + '</script>'));
+  .replace('<!-- styles -->', () => '<style>' + styles.outputFiles[0].text + '</style>')
+  .replace('<!-- script -->', () => '<script>' + script.outputFiles[0].text + '</script>'));

@@ -1,56 +1,66 @@
 import {
-  clamp, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb,
+  clamp, controls, formatColor, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
-import { previewColor, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
+import { previewColor, type Edit, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
+import { moveLinked, project, swatchPosition, unproject, type WheelMode } from './wheel.ts';
 
 function element<T extends HTMLElement>(id: string): T {
   return document.getElementById(id) as T;
 }
 
 const wheel = element('wheel');
+const stage = element('wheel-stage');
+const modes = [...document.querySelectorAll<HTMLButtonElement>('.modes button')];
+const lock = element<HTMLButtonElement>('lock');
 const markers = element('markers');
 const needle = element('needle');
 const swatchesBar = element('swatches');
-const status = element('selection-status');
-const live = element('live');
+const empty = element('empty');
 const notice = element('notice');
 const resetButton = element<HTMLButtonElement>('reset');
-const applyButton = element<HTMLButtonElement>('apply');
 const editorButton = element<HTMLButtonElement>('open-editor');
 const currentHex = element('current-hex');
 const editor = element<HTMLDialogElement>('color-editor');
 const editorFields = element('editor-fields');
 const editorPreview = element('editor-preview');
 const editorError = element('editor-error');
-const editorConfirm = element<HTMLButtonElement>('confirm-editor');
 const selector = element<HTMLSelectElement>('format');
 
 const paintUI = new Map<string, { marker: HTMLButtonElement; swatch: HTMLButtonElement }>();
 const ranges = new Map<Adjustment, { range: HTMLInputElement; input: HTMLInputElement }>();
-const tracks: Record<Adjustment, string> = {
-  hue: 'linear-gradient(90deg, #50cfcb, #a58af3, #eb7474, #d6d96c, #50cfcb)',
-  saturation: 'linear-gradient(90deg, #545961, #748592, #67b6d9)',
-  lightness: 'linear-gradient(90deg, #2c3036, #858a91, #d1d5db)',
-  brightness: 'linear-gradient(90deg, #343840, #797f88, #d4d8de)',
-  contrast: 'linear-gradient(90deg, #595e65, #838890, #c0c5cb)',
-  exposure: 'linear-gradient(90deg, #343840, #787967, #d4d5ac)',
-};
-
 let session = 0;
 let swatches: Swatch[] = [];
 let active = '';
 let adjustments: Adjustments = { ...neutral };
 let targets: Record<string, Target> = {};
 let frame = 0;
+let hasOriginals = false;
+let mode: WheelMode = 'wheel';
+let locked = false;
+let validDraft = true;
+
+type Movement = {
+  positions: Map<string, HueColor>;
+  previous: Record<string, Target>;
+  mode: WheelMode;
+};
 let colorDraft: { id: string; initial: Color; color: Color; previous?: Target } | undefined;
-let drag: { pointer: number; x: number; y: number; started: boolean; base: number } | undefined;
+let drag: {
+  pointer: number;
+  x: number;
+  y: number;
+  offsetX: number;
+  offsetY: number;
+  started: boolean;
+  movement: Movement;
+} | undefined;
 
 function send(message: UIMessage) {
   parent.postMessage({ pluginMessage: message }, '*');
 }
 
-function edit() {
+function edit(): Edit {
   return { adjustments, targets };
 }
 
@@ -67,49 +77,69 @@ function clearPreviewRequest() {
   frame = 0;
 }
 
-function dirty() {
-  return Boolean(Object.keys(targets).length || Object.values(adjustments).some(value => value !== 0));
+function checkpoint() {
+  clearPreviewRequest();
+  send({ type: 'checkpoint', session, edit: edit() });
+}
+
+function loadEdit(value?: Edit) {
+  adjustments = value?.adjustments ?? { ...neutral };
+  targets = value?.targets ?? {};
 }
 
 function render() {
   const currentEdit = edit();
   for (const { id, color, count } of swatches) {
     const current = previewColor(color, id, currentEdit);
-    const { h, s } = fromRgb(current, 'HSB');
+    const position = swatchPosition({ id, color, count }, currentEdit);
+    const { x, y } = project(position, mode);
     const hex = toHex(current);
-    const angle = h * Math.PI / 180;
     const { marker, swatch } = paintUI.get(id)!;
     const selected = id === active;
 
-    marker.style.left = `${50 + Math.sin(angle) * s * 50}%`;
-    marker.style.top = `${50 - Math.cos(angle) * s * 50}%`;
+    marker.style.left = `${x * 100}%`;
+    marker.style.top = `${y * 100}%`;
     marker.tabIndex = selected ? 0 : -1;
 
     for (const button of [marker, swatch]) {
       button.style.setProperty('--swatch', hex);
       button.setAttribute('aria-pressed', String(selected));
-      button.setAttribute('aria-label', `${hex}，${count} 处`);
-      button.title = `${hex} · 双击设置色值`;
+      button.setAttribute('aria-label', `${hex}, ${count} occurrences`);
+      button.title = `${hex} · Double-click to edit`;
     }
     if (selected) {
       currentHex.textContent = hex;
-      needle.style.width = `${s * 50}%`;
-      needle.style.transform = `rotate(${h - 90}deg)`;
+      wheel.style.setProperty('--wheel-lightness', `${position.level * 100}%`);
+      wheel.style.setProperty('--plot-saturation', `${position.s * 100}%`);
+      needle.style.width = `${position.s * 50}%`;
+      needle.style.transform = `rotate(${position.h - 90}deg)`;
     }
   }
 
   const available = swatches.length > 0;
   wheel.toggleAttribute('data-empty', !available);
-  needle.hidden = !available;
-  live.hidden = !available;
-  editorButton.disabled = !available;
+  needle.hidden = !available || mode !== 'wheel';
+  empty.hidden = available;
+  swatchesBar.hidden = !available;
+  editorButton.hidden = !available;
   element<HTMLFieldSetElement>('color-controls').disabled = !available;
   element<HTMLFieldSetElement>('tone-controls').disabled = !available;
-  resetButton.disabled = applyButton.disabled = !available || !dirty();
-  if (!available) currentHex.textContent = '—';
+  resetButton.disabled = !available || !hasOriginals &&
+    !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
+  if (!available) {
+    wheel.style.removeProperty('--wheel-lightness');
+    wheel.style.removeProperty('--plot-saturation');
+  }
 
   for (const [key, { range, input }] of ranges) {
-    range.value = String(adjustments[key]);
+    const value = adjustments[key];
+    const { min, max } = controls[key];
+    const percent = (value - min) / (max - min) * 100;
+    range.value = String(value);
+    range.setAttribute('aria-valuenow', range.value);
+    range.toggleAttribute('data-adjusted', value !== 0);
+    range.style.setProperty('--fill-start', `${Math.min(50, percent)}%`);
+    range.style.setProperty('--fill-end', `${Math.max(50, percent)}%`);
     if (input !== document.activeElement) input.value = range.value;
   }
 }
@@ -130,37 +160,100 @@ function activeColor(id = active): Color | undefined {
   return item && previewColor(item.color, item.id, edit());
 }
 
-function positionColor(x: number, y: number) {
+for (const button of modes) {
+  button.addEventListener('click', () => {
+    mode = button.value as WheelMode;
+    stage.dataset.mode = mode;
+    wheel.setAttribute('aria-label', mode === 'wheel' ? 'Hue and saturation wheel'
+      : mode === 'saturation' ? 'Horizontal hue, vertical saturation' : 'Horizontal hue, vertical lightness');
+    for (const tab of modes) tab.setAttribute('aria-pressed', String(button === tab));
+    render();
+  });
+}
+lock.addEventListener('click', () => {
+  locked = !locked;
+  lock.setAttribute('aria-pressed', String(locked));
+});
+
+function beginMovement(): Movement {
+  const current = edit();
+  const affected = locked ? swatches : swatches.filter(swatch => swatch.id === active);
+  return {
+    positions: new Map(affected.map(swatch => [swatch.id, swatchPosition(swatch, current)])),
+    previous: { ...targets },
+    mode,
+  };
+}
+
+function move(destination: HueColor, movement: Movement) {
+  const source = movement.positions.get(active);
+  if (!source) return;
+  for (const [id, from] of movement.positions) {
+    const position = id === active ? destination : moveLinked(source, destination, from, movement.mode);
+    const hue = Math.abs(wrapHue(position.h - from.h + 180) - 180);
+    if (hue < 0.000001 && Math.abs(position.s - from.s) < 0.000001 &&
+      Math.abs(position.level - from.level) < 0.000001) {
+      if (movement.previous[id]) targets[id] = movement.previous[id];
+      else delete targets[id];
+    } else {
+      targets[id] = { color: toRgb(position, 'HSL'), anchor: { ...adjustments }, position };
+    }
+  }
+  render();
+  requestPreview();
+}
+
+function positionColor(event: PointerEvent) {
+  if (!drag) return;
+  const from = drag.movement.positions.get(active);
+  if (!from) return;
   const box = wheel.getBoundingClientRect();
-  const radius = box.width / 2;
-  const dx = x - box.left - radius;
-  const dy = y - box.top - radius;
-  const h = Math.atan2(dx, -dy) * 180 / Math.PI;
-  const s = clamp(Math.hypot(dx, dy) / radius);
-  if (drag) setTarget(active, toRgb({ h, s, level: drag.base }, 'HSB'));
+  const point = {
+    x: (event.clientX - box.left - drag.offsetX) / box.width,
+    y: (event.clientY - box.top - drag.offsetY) / box.height,
+  };
+  move(unproject(point, from, drag.movement.mode), drag.movement);
 }
 
 wheel.addEventListener('pointerdown', event => {
   const marker = (event.target as HTMLElement).closest<HTMLButtonElement>('.marker');
   if (event.button !== 0 || drag || !active) return;
   if (marker?.dataset.id) activate(marker.dataset.id);
-  const color = activeColor();
-  if (!color) return;
+  const movement = beginMovement();
+  const from = movement.positions.get(active);
+  if (!from) return;
 
-  const base = fromRgb(color, 'HSB').level || 1;
-  drag = { pointer: event.pointerId, x: event.clientX, y: event.clientY, started: !marker, base };
-  if (!marker) positionColor(event.clientX, event.clientY);
+  const point = project(from, mode);
+  const box = wheel.getBoundingClientRect();
+  drag = {
+    pointer: event.pointerId,
+    x: event.clientX,
+    y: event.clientY,
+    offsetX: marker ? event.clientX - box.left - point.x * box.width : 0,
+    offsetY: marker ? event.clientY - box.top - point.y * box.height : 0,
+    started: !marker,
+    movement,
+  };
+  if (!marker) {
+    wheel.setPointerCapture(event.pointerId);
+    positionColor(event);
+  }
 });
 
 window.addEventListener('pointermove', event => {
   if (!drag || drag.pointer !== event.pointerId) return;
-  if (!drag.started && Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
-  drag.started = true;
-  positionColor(event.clientX, event.clientY);
+  if (!drag.started) {
+    if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
+    drag.started = true;
+    wheel.setPointerCapture(event.pointerId);
+  }
+  positionColor(event);
 });
 for (const type of ['pointerup', 'pointercancel'] as const) {
   window.addEventListener(type, event => {
-    if (drag?.pointer === event.pointerId) drag = undefined;
+    if (drag?.pointer !== event.pointerId) return;
+    if (drag.started) checkpoint();
+    drag = undefined;
   });
 }
 
@@ -188,21 +281,23 @@ function fillPalette() {
         }
         if (button !== marker) return;
 
-        const color = activeColor(id);
-        if (!color) return;
-        const position = fromRgb(color, 'HSB');
-        const step = event.shiftKey ? 10 : 1;
-        const actions: Record<string, (value: HueColor) => void> = {
-          ArrowLeft: value => { value.h -= step; },
-          ArrowRight: value => { value.h += step; },
-          ArrowUp: value => { value.s = clamp(value.s + step / 100); },
-          ArrowDown: value => { value.s = clamp(value.s - step / 100); },
-        };
-        if (!Object.hasOwn(actions, event.key)) return;
+        if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
         event.preventDefault();
-        actions[event.key](position);
-        position.level ||= 1;
-        setTarget(id, toRgb(position, 'HSB'));
+        activate(id);
+        const movement = beginMovement();
+        const position = movement.positions.get(id)!;
+        const step = event.shiftKey ? 10 : 1;
+        const delta = event.key === 'ArrowRight' || event.key === 'ArrowUp' ? step : -step;
+        const destination = { ...position };
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+          destination.h = wrapHue(position.h + delta);
+        } else if (mode === 'lightness') {
+          destination.level = clamp(position.level + delta / 100);
+        } else {
+          destination.s = clamp(position.s + delta / 100);
+        }
+        move(destination, movement);
+        checkpoint();
       });
     }
 
@@ -226,7 +321,6 @@ function makeControl(key: Adjustment) {
   range.min = String(config.min);
   range.max = String(config.max);
   range.step = String(config.step);
-  range.style.setProperty('--track', tracks[key]);
 
   const readout = document.createElement('div');
   readout.className = 'readout';
@@ -235,7 +329,7 @@ function makeControl(key: Adjustment) {
   input.min = range.min;
   input.max = range.max;
   input.step = range.step;
-  input.setAttribute('aria-label', `${config.label}数值`);
+  input.setAttribute('aria-label', `${config.label} value`);
   const unit = document.createElement('span');
   unit.textContent = config.unit;
   readout.append(input, unit);
@@ -249,10 +343,14 @@ function makeControl(key: Adjustment) {
   }
 
   range.addEventListener('input', () => update(range.valueAsNumber));
+  range.addEventListener('change', checkpoint);
   input.addEventListener('input', () => {
     if (input.value && input.validity.valid) update(input.valueAsNumber);
   });
-  input.addEventListener('blur', () => { input.value = String(adjustments[key]); });
+  input.addEventListener('blur', () => {
+    input.value = String(adjustments[key]);
+    checkpoint();
+  });
   input.addEventListener('keydown', event => {
     if (event.key === 'Enter') input.blur();
   });
@@ -295,7 +393,7 @@ function fillEditor(color: Color, focus = false) {
   }
 
   editorError.textContent = '';
-  editorConfirm.disabled = false;
+  validDraft = true;
   editorPreview.style.background = toHex(color);
   if (focus) {
     const first = editorInputs()[0];
@@ -326,6 +424,7 @@ function cancelEditor() {
   restoreDraftTarget();
   colorDraft = undefined;
   editor.close();
+  checkpoint();
 }
 
 selector.addEventListener('change', () => {
@@ -336,8 +435,8 @@ editorFields.addEventListener('input', () => {
   const format = selector.value as ColorFormat;
   const values = editorInputs().map(input => input.value);
   const color = parseColor(values, format);
-  editorConfirm.disabled = color === null;
-  editorError.textContent = color ? '' : '请输入有效色值。';
+  validDraft = color !== null;
+  editorError.textContent = color ? '' : 'Enter a valid color.';
   if (!color) return;
   if (sameColor(color, colorDraft.color)) return;
   colorDraft.color = color;
@@ -349,24 +448,38 @@ editor.addEventListener('cancel', event => {
   event.preventDefault();
   cancelEditor();
 });
-element('cancel-editor').addEventListener('click', cancelEditor);
-element('editor-form').addEventListener('submit', event => {
-  event.preventDefault();
-  if (editorConfirm.disabled) return;
+function closeEditor() {
   colorDraft = undefined;
   editor.close();
+  checkpoint();
+}
+
+element('close-editor').addEventListener('click', closeEditor);
+element('editor-form').addEventListener('submit', event => event.preventDefault());
+editorFields.addEventListener('keydown', event => {
+  if (event.key !== 'Enter' || event.isComposing) return;
+  event.preventDefault();
+  if (validDraft) closeEditor();
 });
 editorButton.addEventListener('click', () => openEditor(active));
 
 resetButton.addEventListener('click', () => {
-  clearPreviewRequest();
+  checkpoint();
   send({ type: 'reset', session });
 });
 
-applyButton.addEventListener('click', () => {
-  clearPreviewRequest();
-  send({ type: 'apply', session, edit: edit() });
-});
+window.addEventListener('keydown', event => {
+  if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
+  const focused = event.target;
+  if (editor.open || focused instanceof HTMLInputElement && focused.type !== 'range') return;
+  const key = event.key.toLowerCase();
+  if (key !== 'z' && key !== 'y') return;
+  event.preventDefault();
+  event.stopPropagation();
+  if (frame) checkpoint();
+  drag = undefined;
+  send({ type: key === 'y' || event.shiftKey ? 'redo' : 'undo', session });
+}, { capture: true });
 
 window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: PluginMessage }>) => {
   const message = event.data?.pluginMessage;
@@ -375,20 +488,26 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
     notice.textContent = message.text;
     notice.hidden = false;
   }
+  if (message.type === 'edit' && message.session === session) {
+    clearPreviewRequest();
+    loadEdit(message.edit);
+    hasOriginals = message.hasOriginals;
+    render();
+    return;
+  }
   if (message.type !== 'selection') return;
 
   clearPreviewRequest();
   if (editor.open) editor.close();
   colorDraft = drag = undefined;
   session = message.session;
-  adjustments = { ...neutral };
-  targets = {};
+  loadEdit();
+  hasOriginals = message.hasOriginals;
   swatches = message.swatches;
   active = swatches[0]?.id ?? '';
-  status.textContent = swatches.length ? `${message.layers} 个图层 · ${swatches.length} 种颜色`
-    : message.protectedCount ? '没有可直接编辑的颜色' : '请选择含填充或描边的图层';
-  notice.textContent = `已跳过 ${message.protectedCount} 处来自样式、变量或暂不可编辑的颜色。`;
-  notice.hidden = message.protectedCount === 0;
+  empty.textContent = message.protectedCount ? 'No editable colors' : 'Select a layer with editable colors';
+  notice.textContent = `Protected colors skipped: ${message.protectedCount}`;
+  notice.hidden = !swatches.length || message.protectedCount === 0;
   fillPalette();
   render();
 });

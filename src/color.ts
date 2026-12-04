@@ -5,12 +5,12 @@ export type Adjustments = Record<Adjustment, number>;
 export type ColorFormat = 'HEX' | 'HSB' | 'RGB' | 'HSL';
 
 export const controls = {
-  hue: { min: -180, max: 180, step: 1, unit: '°', label: '色相' },
-  saturation: { min: -100, max: 100, step: 1, unit: '%', label: '饱和度' },
-  lightness: { min: -100, max: 100, step: 1, unit: '%', label: '明度' },
-  brightness: { min: -100, max: 100, step: 1, unit: '%', label: '亮度' },
-  contrast: { min: -100, max: 100, step: 1, unit: '%', label: '对比度' },
-  exposure: { min: -3, max: 3, step: 0.1, unit: 'EV', label: '曝光' },
+  hue: { min: -180, max: 180, step: 1, unit: '°', label: 'Hue' },
+  saturation: { min: -100, max: 100, step: 1, unit: '%', label: 'Saturation' },
+  lightness: { min: -100, max: 100, step: 1, unit: '%', label: 'Lightness' },
+  brightness: { min: -100, max: 100, step: 1, unit: '%', label: 'Brightness' },
+  contrast: { min: -100, max: 100, step: 1, unit: '%', label: 'Contrast' },
+  exposure: { min: -3, max: 3, step: 0.1, unit: 'EV', label: 'Exposure' },
 } satisfies Record<Adjustment, { min: number; max: number; step: number; unit: string; label: string }>;
 
 export const neutral: Adjustments = {
@@ -66,6 +66,14 @@ function scaleTowardLimit(channel: number, amount: number): number {
   return ratio < 0 ? channel * (1 + ratio) : channel + (1 - channel) * ratio;
 }
 
+export function shiftHsl(color: HueColor, hue: number, saturation: number, lightness = 0): HueColor {
+  return {
+    h: wrapHue(color.h + hue),
+    s: scaleTowardLimit(color.s, saturation),
+    level: scaleTowardLimit(color.level, lightness),
+  };
+}
+
 function expose(channel: number, stops: number): number {
   if (!stops) return channel;
   const linear = channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
@@ -73,7 +81,12 @@ function expose(channel: number, stops: number): number {
   return result <= 0.0031308 ? result * 12.92 : 1.055 * result ** (1 / 2.4) - 0.055;
 }
 
-export function adjustColor(color: Color, adjustment: Adjustments, anchor: Adjustments = neutral): Color {
+export function adjustColor(
+  color: Color,
+  adjustment: Adjustments,
+  anchor: Adjustments = neutral,
+  position?: HueColor,
+): Color {
   const hue = adjustment.hue - anchor.hue;
   const saturation = adjustment.saturation - anchor.saturation;
   const lightness = adjustment.lightness - anchor.lightness;
@@ -83,12 +96,8 @@ export function adjustColor(color: Color, adjustment: Adjustments, anchor: Adjus
 
   let result = color;
   if (hue || saturation || lightness) {
-    const hsl = fromRgb(color, 'HSL');
-    result = toRgb({
-      h: hsl.h + hue,
-      s: scaleTowardLimit(hsl.s, saturation),
-      level: scaleTowardLimit(hsl.level, lightness),
-    }, 'HSL');
+    const hsl = position ?? fromRgb(color, 'HSL');
+    result = toRgb(shiftHsl(hsl, hue, saturation, lightness), 'HSL');
   }
 
   if (!(brightness || contrast || exposure)) return result;
