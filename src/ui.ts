@@ -4,7 +4,10 @@ import {
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
 import { imageColorPosition, neutralImage, type ImageAdjustments } from './image-color.ts';
-import { imageChanges, toneChanges, wheelChanges, type AdjustmentChange } from './adjustment-changes.ts';
+import {
+  applyImageChanges, imageChanges, neutralWheel, shiftWheel, splitWheelChanges, toneChanges, toneDelta,
+  wheelDelta, wheelDeltaChanges, type AdjustmentChange,
+} from './adjustment-changes.ts';
 import { type Edit, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders, type WheelAxis, type WheelMode } from './wheel.ts';
 
@@ -42,10 +45,10 @@ const nextSwatches = element<HTMLButtonElement>('next-swatches');
 const empty = element('empty');
 const notice = element('notice');
 const resetButton = element<HTMLButtonElement>('reset');
+const clipboardButton = element<HTMLButtonElement>('adjustment-clipboard');
 const copyButton = element<HTMLButtonElement>('copy-adjustments');
 const pasteButton = element<HTMLButtonElement>('paste-adjustments');
 const feedback = element('adjustment-feedback');
-const feedbackTitle = element('adjustment-feedback-title');
 const feedbackContent = element('adjustment-feedback-content');
 const feedbackStatus = element('adjustment-feedback-status');
 const editorButton = element<HTMLButtonElement>('open-editor');
@@ -77,6 +80,7 @@ let view: 'colors' | 'images' = 'colors';
 let active = '';
 let adjustments: Adjustments = { ...neutral };
 let targets: Record<string, Target> = {};
+let linkedWheel = neutralWheel;
 let frame = 0;
 let hasOriginals = false;
 let mode: WheelMode = 'saturation';
@@ -88,8 +92,9 @@ let pendingSlider = '';
 let validDraft = true;
 let wheelAnimation: Animation | undefined;
 let toneSignature = '';
-let clipboard: { edit: ImageAdjustments; colors?: Map<string, ImageAdjustments> } | undefined;
-let feedbackTrigger: HTMLButtonElement | undefined;
+type ColorTransfer = ReturnType<typeof splitWheelChanges> & { tone: ReturnType<typeof toneDelta> };
+let clipboard: { colors: ColorTransfer } | { before: ImageAdjustments; after: ImageAdjustments } | undefined;
+let clipboardBaseline: { key: string; colors: Edit; images: ImageAdjustments } | undefined;
 let valueDrag: {
   handle: HTMLElement;
   pointer: number;
@@ -101,6 +106,7 @@ let valueDrag: {
 type Movement = {
   positions: Map<string, HueColor>;
   previous: Record<string, Target>;
+  linkedWheel: HueColor;
   mode: WheelMode;
   linked: boolean;
 };
@@ -131,7 +137,7 @@ function send(message: UIMessage) {
 }
 
 function edit(): Edit {
-  return { adjustments, targets };
+  return { adjustments, targets, linkedWheel: Object.values(linkedWheel).some(value => Math.abs(value) > 0.000001) ? linkedWheel : undefined };
 }
 
 function requestPreview() {
@@ -235,8 +241,8 @@ function refreshReset() {
   resetButton.disabled = view === 'images'
     ? imageEditor.isBusy() || !hasOriginals && !imageEditor.hasDraft() && !imageEditor.hasApplied()
     : !swatches.length || !hasOriginals && !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
-  copyButton.disabled = view === 'images' ? !images.length || imageEditor.isBusy() : !swatches.length;
-  pasteButton.disabled = copyButton.disabled || !clipboard;
+  clipboardButton.disabled = view === 'images' ? !images.length || imageEditor.isBusy() : !swatches.length;
+  pasteButton.disabled = clipboardButton.disabled || !clipboard;
 }
 
 function setVisible(region: HTMLElement, visible: boolean) {
@@ -324,6 +330,7 @@ function beginMovement(linked = locked, movementMode = mode): Movement {
   return {
     positions: new Map(affected.map(swatch => [swatch.id, swatchState(swatch, current).position])),
     previous: { ...targets },
+    linkedWheel,
     mode: movementMode,
     linked,
   };
@@ -358,6 +365,14 @@ function updateMovement(movement: Movement, destination: (id: string, from: HueC
 function move(destination: HueColor, movement: Movement) {
   const source = movement.positions.get(active);
   if (!source) return;
+  if (movement.linked) {
+    const delta = wheelDelta(source, destination);
+    linkedWheel = {
+      h: hueDifference(0, movement.linkedWheel.h + delta.h),
+      s: movement.linkedWheel.s + (movement.mode === 'saturation' ? delta.s : 0),
+      level: movement.linkedWheel.level + (movement.mode === 'brightness' ? delta.level : 0),
+    };
+  }
   updateMovement(movement, (id, from) =>
     id === active ? destination : moveLinked(source, destination, from, movement.mode));
 }
@@ -725,6 +740,7 @@ for (const key of ['h', 's', 'level'] as const) {
     if (position) move({ ...position, [key]: key === 'h' ? value : value / 100 }, movement);
   }, extend => {
     const movement = beginMovement(locked !== extend, movementMode);
+    if (movement.linked) linkedWheel = { ...linkedWheel, [key]: 0 };
     const original = new Map(swatches.map(swatch => [swatch.id, fromRgb(swatch.color, 'HSB')]));
     updateMovement(movement, (id, from) => ({ ...from, [key]: original.get(id)![key] }));
   }, () => {
@@ -909,11 +925,6 @@ resetButton.addEventListener('click', () => {
   send({ type: 'reset', session });
 });
 
-function relativeChange(before: number, after: number) {
-  if (after === before) return 0;
-  return (after - before) / (after > before ? 1 - before : before) * 100;
-}
-
 function changeList(changes: AdjustmentChange[]) {
   const list = document.createElement('dl');
   for (const { label, value } of changes) {
@@ -928,52 +939,60 @@ function changeList(changes: AdjustmentChange[]) {
   return list;
 }
 
-type SwatchChanges = { id: string; changes: AdjustmentChange[] };
+function colorTransfer(before: Edit, after: Edit): ColorTransfer {
+  const beforeWheel = wheelEdit(before);
+  const afterWheel = wheelEdit(after);
+  const states = swatches.map(swatch => ({
+    id: swatch.id,
+    before: swatchState(swatch, beforeWheel).position,
+    after: swatchState(swatch, afterWheel).position,
+  }));
+  const common = wheelDelta(before.linkedWheel ?? neutralWheel, after.linkedWheel ?? neutralWheel);
+  return { ...splitWheelChanges(states, common), tone: toneDelta(before.adjustments, after.adjustments) };
+}
 
-function showAdjustmentFeedback(
-  trigger: HTMLButtonElement, title: string, shared: AdjustmentChange[], bySwatch: SwatchChanges[] = [],
-) {
-  const groups = new Map<string, { ids: string[]; changes: AdjustmentChange[] }>();
-  for (const { id, changes } of bySwatch) {
-    if (!changes.length) continue;
-    const key = JSON.stringify(changes);
-    const group = groups.get(key);
-    if (group) group.ids.push(id);
-    else groups.set(key, { ids: [id], changes });
-  }
-
+function showAdjustmentFeedback(shared: AdjustmentChange[], overrides = new Map<string, HueColor>()) {
   const fragment = document.createDocumentFragment();
-  const [first] = groups.values();
-  if (groups.size === 1 && first.ids.length === bySwatch.length) {
-    fragment.append(changeList([...first.changes, ...shared]));
-  } else {
-    if (shared.length) fragment.append(changeList(shared));
-    for (const { ids, changes } of groups.values()) {
+  if (shared.length) {
+    if (overrides.size) {
       const caption = document.createElement('p');
       caption.className = 'adjustment-swatch-group';
-      caption.textContent = ids.length === 1 ? ids[0] : `${ids.length} swatches`;
-      fragment.append(caption, changeList(changes));
+      caption.textContent = 'All colors';
+      fragment.append(caption);
     }
+    fragment.append(changeList(shared));
   }
-
-  const changed = fragment.hasChildNodes();
-  if (!changed) {
+  for (const [id, delta] of overrides) {
+    const caption = document.createElement('p');
+    caption.className = 'adjustment-swatch-group';
+    caption.textContent = id;
+    fragment.append(caption, changeList(wheelDeltaChanges(delta)));
+  }
+  if (!fragment.hasChildNodes()) {
     const empty = document.createElement('p');
     empty.textContent = 'No changes';
     fragment.append(empty);
   }
-  feedbackTrigger = trigger;
-  feedbackTitle.textContent = title;
   feedbackContent.replaceChildren(fragment);
-  feedback.hidden = false;
   feedbackContent.scrollTop = 0;
-  feedbackStatus.textContent = changed ? title : 'No changes';
+}
+
+function showColorFeedback(transfer: ColorTransfer) {
+  showAdjustmentFeedback([
+    ...wheelDeltaChanges(transfer.shared), ...toneChanges(neutral, transfer.tone),
+  ], transfer.overrides);
+}
+
+function hasColorChanges(transfer: ColorTransfer) {
+  return transfer.overrides.size > 0 || wheelDeltaChanges(transfer.shared).length > 0 ||
+    toneChanges(neutral, transfer.tone).length > 0;
 }
 
 function closeAdjustmentFeedback(restoreFocus = false) {
-  if (restoreFocus && feedback.contains(document.activeElement)) feedbackTrigger?.focus();
+  if (restoreFocus && feedback.contains(document.activeElement)) clipboardButton.focus();
   feedback.hidden = true;
-  feedbackTrigger = undefined;
+  clipboardButton.setAttribute('aria-expanded', 'false');
+  delete feedback.dataset.action;
   feedbackStatus.textContent = '';
 }
 
@@ -981,69 +1000,124 @@ element('close-adjustment-feedback').addEventListener('click', () => closeAdjust
 function dismissFeedbackOutside(event: Event) {
   const target = event.target;
   if (feedback.hidden || !(target instanceof Node)) return;
-  if ([feedback, copyButton, pasteButton].some(element => element.contains(target))) return;
+  if (feedback.contains(target) || clipboardButton.contains(target)) return;
   closeAdjustmentFeedback();
 }
 
 document.addEventListener('pointerdown', dismissFeedbackOutside);
 document.addEventListener('focusin', dismissFeedbackOutside);
 
-copyButton.addEventListener('click', () => {
+function showSelectionFeedback() {
+  if (!clipboardBaseline) return;
   if (view === 'images') {
-    clipboard = { edit: imageEditor.getAdjustments() };
-    showAdjustmentFeedback(copyButton, 'Copied adjustments', imageChanges(neutralImage, clipboard.edit));
+    const changes = imageChanges(clipboardBaseline.images, imageEditor.getAdjustments());
+    copyButton.disabled = !changes.length;
+    showAdjustmentFeedback(changes);
   } else {
-    const current = wheelEdit(edit());
-    const { brightness, contrast, exposure } = adjustments;
-    const bySwatch: SwatchChanges[] = [];
-    const colors = new Map(swatches.map(source => {
-      const before = fromRgb(source.color, 'HSB');
-      const after = swatchState(source, current).position;
-      bySwatch.push({ id: source.id, changes: wheelChanges(before, after) });
-      return [source.id, {
-        brightness, contrast, exposure, colorize: false,
-        hue: hueDifference(before.h, after.h),
-        saturation: relativeChange(before.s, after.s),
-        value: relativeChange(before.level, after.level),
-      }];
-    }));
-    const selectedEdit = colors.get(active);
-    if (!selectedEdit) return;
-    clipboard = { edit: selectedEdit, colors };
-    showAdjustmentFeedback(copyButton, 'Copied adjustments', toneChanges(neutral, adjustments), bySwatch);
+    const transfer = colorTransfer(clipboardBaseline.colors, edit());
+    copyButton.disabled = !hasColorChanges(transfer);
+    showColorFeedback(transfer);
+  }
+}
+
+clipboardButton.addEventListener('click', () => {
+  if (!feedback.hidden) {
+    closeAdjustmentFeedback();
+    return;
+  }
+  showSelectionFeedback();
+  feedback.hidden = false;
+  clipboardButton.setAttribute('aria-expanded', 'true');
+});
+
+copyButton.addEventListener('click', () => {
+  if (!clipboardBaseline) return;
+  if (view === 'images') {
+    const before = clipboardBaseline.images;
+    const after = imageEditor.getAdjustments();
+    if (!imageChanges(before, after).length) return;
+    clipboard = { before, after };
+  } else {
+    const colors = colorTransfer(clipboardBaseline.colors, edit());
+    if (!hasColorChanges(colors)) return;
+    clipboard = { colors };
   }
   refreshReset();
+  showSelectionFeedback();
+  feedback.dataset.action = 'copy';
+  feedbackStatus.textContent = 'Copied adjustments';
 });
+
+function imageTransfer(transfer: ColorTransfer): ImageAdjustments {
+  return {
+    ...neutralImage, ...transfer.tone,
+    hue: transfer.shared.h, saturation: transfer.shared.s * 100, value: transfer.shared.level * 100,
+  };
+}
+
+function pasteColors(transfer: ColorTransfer, colorize?: ImageAdjustments) {
+  if (frame || sliderCheckpoint) checkpoint();
+  const before = wheelEdit(edit());
+  const previousTone = adjustments;
+  adjustments = {
+    ...adjustments,
+    brightness: clamp(adjustments.brightness + transfer.tone.brightness, controls.brightness.min, controls.brightness.max),
+    contrast: clamp(adjustments.contrast + transfer.tone.contrast, controls.contrast.min, controls.contrast.max),
+    exposure: clamp(adjustments.exposure + transfer.tone.exposure, controls.exposure.min, controls.exposure.max),
+  };
+  const anchor = wheelEdit(edit()).adjustments;
+  const states = swatches.map(swatch => {
+    const position = swatchState(swatch, before).position;
+    const common = shiftWheel(position, transfer.shared);
+    const override = transfer.overrides.get(swatch.id);
+    const adjusted = override ? shiftWheel(common, override) : common;
+    const color = colorize
+      ? toRgb(imageColorPosition(toRgb(position, 'HSB'), colorize), 'HSL')
+      : toRgb(adjusted, 'HSB');
+    const after = colorize ? fromRgb(color, 'HSB') : adjusted;
+    if (wheelDeltaChanges(wheelDelta(position, after)).length) {
+      targets[swatch.id] = { color, anchor, position: after };
+    }
+    return { id: swatch.id, before: position, after };
+  });
+  const actual = splitWheelChanges(states, transfer.shared);
+  linkedWheel = {
+    h: hueDifference(0, linkedWheel.h + actual.shared.h),
+    s: linkedWheel.s + actual.shared.s,
+    level: linkedWheel.level + actual.shared.level,
+  };
+  render();
+  checkpoint();
+  const tone = toneDelta(previousTone, adjustments);
+  if (colorize && (actual.overrides.size || wheelDeltaChanges(actual.shared).length)) {
+    showAdjustmentFeedback(imageChanges(neutralImage, { ...colorize, ...tone }));
+  } else {
+    showColorFeedback({ ...actual, tone });
+  }
+}
 
 pasteButton.addEventListener('click', () => {
   if (!clipboard) return;
+  const copiedImage = 'colors' in clipboard
+    ? { before: neutralImage, after: imageTransfer(clipboard.colors) }
+    : clipboard;
   if (view === 'images') {
-    const changes = imageChanges(imageEditor.getAdjustments(), clipboard.edit);
-    imageEditor.setDraft(clipboard.edit);
-    showAdjustmentFeedback(pasteButton, 'Pasted adjustments', changes);
-    return;
+    const before = imageEditor.getAdjustments();
+    const after = applyImageChanges(before, copiedImage.before, copiedImage.after);
+    imageEditor.setDraft(after);
+    const changes = imageChanges(before, after);
+    copyButton.disabled = !clipboardBaseline || !imageChanges(clipboardBaseline.images, after).length;
+    showAdjustmentFeedback(changes);
+  } else if ('colors' in clipboard) {
+    pasteColors(clipboard.colors);
+  } else {
+    const image = applyImageChanges(neutralImage, copiedImage.before, copiedImage.after);
+    const shared = image.colorize ? neutralWheel : { h: image.hue, s: image.saturation / 100, level: image.value / 100 };
+    pasteColors({ shared, overrides: new Map(), tone: image }, image.colorize ? image : undefined);
   }
-  if (frame || sliderCheckpoint) checkpoint();
-  const before = wheelEdit(edit());
-  const beforeTone = adjustments;
-  const { brightness, contrast, exposure } = clipboard.edit;
-  adjustments = { ...neutral, brightness, contrast, exposure };
-  targets = {};
-  for (const swatch of swatches) {
-    const copied = clipboard.colors?.get(swatch.id) ?? clipboard.edit;
-    if (!(copied.hue || copied.saturation || copied.value || copied.colorize)) continue;
-    const position = imageColorPosition(swatch.color, copied);
-    const color = toRgb(position, copied.colorize ? 'HSL' : 'HSB');
-    targets[swatch.id] = { color, anchor: neutral, position: copied.colorize ? fromRgb(color, 'HSB') : position };
-  }
-  render();
-  checkpoint();
-  const after = wheelEdit(edit());
-  const bySwatch = swatches.map(swatch => ({
-    id: swatch.id,
-    changes: wheelChanges(swatchState(swatch, before).position, swatchState(swatch, after).position),
-  }));
-  showAdjustmentFeedback(pasteButton, 'Pasted adjustments', toneChanges(beforeTone, adjustments), bySwatch);
+  if (view === 'colors' && clipboardBaseline) copyButton.disabled = !hasColorChanges(colorTransfer(clipboardBaseline.colors, edit()));
+  feedback.dataset.action = 'paste';
+  feedbackStatus.textContent = 'Pasted adjustments';
 });
 
 window.addEventListener('keydown', event => {
@@ -1107,11 +1181,21 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   }
   adjustments = selection?.edit?.adjustments ?? { ...neutral };
   targets = selection?.edit?.targets ?? {};
+  linkedWheel = selection?.edit?.linkedWheel ?? neutralWheel;
   hasOriginals = selection?.hasOriginals ?? false;
   swatches = selection?.swatches ?? [];
   images = selection?.images ?? [];
   protectedCount = selection?.protectedCount ?? 0;
   imageEditor.select(session, images, selection?.imageEdit);
+  const key = selection && JSON.stringify([selection.selectionKey, swatches.map(swatch => swatch.id).sort(), images.map(image => image.hash).sort()]);
+  if (!key) clipboardBaseline = undefined;
+  else if (clipboardBaseline?.key !== key) {
+    clipboardBaseline = {
+      key,
+      colors: { ...edit(), adjustments: { ...adjustments }, targets: { ...targets } },
+      images: imageEditor.getAdjustments(),
+    };
+  }
   const hasColorView = Boolean(swatches.length || protectedCount);
   showView(images.length && (!hasColorView || view === 'images') ? 'images' : 'colors');
   const activeIndex = swatches.findIndex(swatch => swatch.id === active);

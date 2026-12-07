@@ -7,7 +7,7 @@ export type Target = {
   anchor: Adjustments;
   position?: HueColor; // HSB coordinates preserve the wheel position of achromatic colors.
 };
-export type Edit = { adjustments: Adjustments; targets: Record<string, Target> };
+export type Edit = { adjustments: Adjustments; targets: Record<string, Target>; linkedWheel?: HueColor };
 export type ImageSource = { hash: string; name: string; count: number; paintIds: string[] };
 export type ImageEditState = { applied: ImageAdjustments; draft?: ImageAdjustments };
 export type ImageMessage =
@@ -32,7 +32,7 @@ export type UIMessage =
 export type PluginMessage =
   | ImageMessage
   | { type: 'selection-limit'; session: number; limit: number }
-  | { type: 'selection'; session: number; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean; edit?: Edit; imageEdit?: ImageEditState }
+  | { type: 'selection'; session: number; selectionKey: string; swatches: Swatch[]; images: ImageSource[]; protectedCount: number; editProtected: boolean; hasOriginals: boolean; edit?: Edit; imageEdit?: ImageEditState }
   | { type: 'warning'; session: number; text: string };
 
 export function previewColor(color: Color, id: string, edit: Edit): Color {

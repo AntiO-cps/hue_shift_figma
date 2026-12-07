@@ -5,7 +5,7 @@ import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { isAnimatedImage, neutralImage, rasterTransform } from '../src/image-color.ts';
-import { imageChanges, toneChanges, wheelChanges } from '../src/adjustment-changes.ts';
+import { applyImageChanges, imageChanges, shiftWheel, splitWheelChanges, toneChanges, wheelChanges } from '../src/adjustment-changes.ts';
 import { previewColor } from '../src/protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders } from '../src/wheel.ts';
 
@@ -108,6 +108,33 @@ test('image feedback distinguishes Colorize settings from relative adjustments',
   assert.deepEqual(imageChanges(colorized, { ...colorized, colorize: false }), [{ label: 'Colorize', value: 'Off' }]);
   assert.deepEqual(imageChanges({ ...colorized, hue: 350 }, { ...colorized, hue: 10 }), [{ label: 'Hue', value: '+20°' }]);
   assert.deepEqual(imageChanges(colorized, colorized), []);
+});
+
+test('clipboard changes keep linked offsets separate from individual swatches', () => {
+  const linked = { h: 20, s: 0.1, level: 0 };
+  const first = { h: 10, s: 0.95, level: 0.8 };
+  const second = { h: 105, s: 0.45, level: 0.7 };
+  const secondResult = { h: 100, s: 0.55, level: 0.7 };
+  const transfer = splitWheelChanges([
+    { id: 'a', before: first, after: shiftWheel(first, linked) },
+    { id: 'b', before: second, after: secondResult },
+  ], linked);
+  assert.deepEqual(transfer.shared, linked);
+  assert.equal(transfer.overrides.has('a'), false);
+  assert.deepEqual(shiftWheel(shiftWheel(second, transfer.shared), transfer.overrides.get('b')), secondResult);
+  assert.deepEqual(splitWheelChanges([{ id: 'a', before: first, after: first }], linked).shared, { h: 0, s: 0, level: 0 });
+});
+
+test('pasting image changes preserves unrelated values and clamps the destination', () => {
+  const before = { ...neutralImage, hue: 60, exposure: 0.5 };
+  const after = { ...before, hue: 80, contrast: 20 };
+  const target = { ...neutralImage, hue: 175, exposure: -1, contrast: 90 };
+  assert.deepEqual(applyImageChanges(target, before, after), { ...target, hue: 180, contrast: 100 });
+  assert.deepEqual(applyImageChanges(target, before, { ...after, hue: 200, saturation: 30, colorize: true }), {
+    ...target, hue: 200, saturation: 30, contrast: 100, colorize: true,
+  });
+  const tinted = { ...neutralImage, hue: 350, colorize: true };
+  assert.equal(applyImageChanges({ ...tinted, hue: 355 }, tinted, { ...tinted, hue: 10 }).hue, 15);
 });
 
 test('200 layers load automatically', async () => {

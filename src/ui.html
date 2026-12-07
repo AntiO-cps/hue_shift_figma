@@ -18,18 +18,18 @@
         <!-- mdi:link-variant-off -->
         <!-- mdi:link-variant -->
       </button>
-      <button type="button" class="icon-button" id="copy-adjustments" aria-label="Copy adjustments" title="Copy adjustments" disabled>
-        <!-- mdi:content-copy -->
-      </button>
-      <button type="button" class="icon-button" id="paste-adjustments" aria-label="Paste adjustments" title="Paste adjustments" disabled>
-        <!-- mdi:content-paste -->
+      <button type="button" class="icon-button" id="adjustment-clipboard" aria-label="Adjustment clipboard" title="Adjustment clipboard" aria-expanded="false" aria-controls="adjustment-feedback" disabled>
+        <!-- mdi:clipboard-outline -->
       </button>
       <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
         <!-- mdi:restart -->
       </button>
-      <section class="adjustment-feedback" id="adjustment-feedback" aria-labelledby="adjustment-feedback-title" hidden>
+      <section class="adjustment-feedback" id="adjustment-feedback" aria-label="Clipboard details" hidden>
         <header>
-          <h2 id="adjustment-feedback-title"></h2>
+          <div class="adjustment-clipboard-actions">
+            <button type="button" id="copy-adjustments" aria-label="Copy adjustments" title="Copy adjustments" disabled>CPY</button>
+            <button type="button" id="paste-adjustments" aria-label="Paste adjustments" title="Paste adjustments" disabled>PST</button>
+          </div>
           <button type="button" class="icon-button" id="close-adjustment-feedback" aria-label="Close adjustment details" title="Close">
             <!-- mdi:close -->
           </button>

@@ -170,12 +170,20 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   margin-bottom: 4px;
   padding-left: 4px;
 }
-.adjustment-feedback h2 {
-  margin: 0;
-  font-size: 14px;
+.adjustment-clipboard-actions { display: flex; gap: 4px; }
+.adjustment-clipboard-actions button {
+  min-height: 24px;
+  padding: 0 8px;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--recess);
+  font-size: 12px;
   font-weight: 650;
-  font-variant-caps: all-small-caps;
 }
+.adjustment-clipboard-actions button:enabled:hover,
+.adjustment-feedback[data-action="copy"] #copy-adjustments,
+.adjustment-feedback[data-action="paste"] #paste-adjustments { color: var(--accent); }
+.adjustment-clipboard-actions button:disabled { color: var(--muted); opacity: .48; }
 .adjustment-feedback .icon-button { width: 24px; height: 24px; }
 .adjustment-feedback .icon { width: 16px; height: 16px; }
 .adjustment-feedback-content {

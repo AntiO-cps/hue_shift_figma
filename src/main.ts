@@ -155,7 +155,7 @@ function saveColorRecord(node: SceneNode, part: string, state?: ColorState) {
     return color;
   });
   const record: ColorRecord | undefined = state && paint && edit ? {
-    version: 1, signature: state.signature, edit: { adjustments: edit.adjustments, targets },
+    version: 1, signature: state.signature, edit: { ...edit, targets },
     protectedColors: state.protectedColors,
     original: paint.original, resolved: paint.resolved, expected: paint.expected,
   } : undefined;
@@ -319,7 +319,7 @@ function restoreColorState(hasProtectedColors: boolean) {
       return color;
     });
   }
-  initialEdit = currentEdit = state.edit && { adjustments: state.edit.adjustments, targets };
+  initialEdit = currentEdit = state.edit && { ...state.edit, targets };
 }
 
 async function readSelection(confirmed = false) {
@@ -532,7 +532,8 @@ async function readSelection(confirmed = false) {
   } : undefined;
   selectionSettled = true;
   post({
-    type: 'selection', session, swatches: [...swatches.values()], images: [...images.values()], protectedCount, editProtected,
+    type: 'selection', session, selectionKey: JSON.stringify([page.id, selected.map(node => node.id).sort()]),
+    swatches: [...swatches.values()], images: [...images.values()], protectedCount, editProtected,
     hasOriginals: selectionHasOriginals(), edit: currentEdit, imageEdit,
   });
 }
@@ -739,6 +740,7 @@ async function applyImages(job: number, edit: ImageAdjustments) {
 function sameEdit(before: Edit, after: Edit) {
   const entries = Object.entries(before.targets);
   return JSON.stringify(before.adjustments) === JSON.stringify(after.adjustments) &&
+    JSON.stringify(before.linkedWheel) === JSON.stringify(after.linkedWheel) &&
     entries.length === Object.keys(after.targets).length &&
     entries.every(([id, target]) => JSON.stringify(target) === JSON.stringify(after.targets[id]));
 }
