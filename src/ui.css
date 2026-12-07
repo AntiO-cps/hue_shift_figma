@@ -137,9 +137,9 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   flex: none;
 }
 #lock .icon { grid-area: 1 / 1; }
-#lock [data-icon="mdi:lock-outline"],
-#lock[aria-pressed="true"] [data-icon="mdi:lock-open-variant-outline"] { opacity: 0; }
-#lock[aria-pressed="true"] [data-icon="mdi:lock-outline"] { opacity: 1; }
+#lock [data-icon="mdi:link-variant"],
+#lock[aria-pressed="true"] [data-icon="mdi:link-variant-off"] { opacity: 0; }
+#lock[aria-pressed="true"] [data-icon="mdi:link-variant"] { opacity: 1; }
 
 .palette, fieldset {
   border: 1px solid #363d4a;
@@ -389,14 +389,40 @@ fieldset:disabled .control { opacity: .57; }
 .readout input {
   width: 100%;
   min-width: 0;
-  padding: 4px 0 4px 4px;
+  padding: 4px 0;
   appearance: textfield;
   text-align: right;
   border: 0;
   background: transparent;
 }
 input[type="number"]::-webkit-inner-spin-button { appearance: none; }
-.readout span { min-width: 24px; padding: 0 4px; text-align: right; color: var(--muted); }
+.number-drag { cursor: ew-resize; touch-action: none; user-select: none; }
+.number-drag-edge {
+  flex: 0 0 8px;
+  align-self: stretch;
+  display: grid;
+  place-items: center;
+  color: var(--muted);
+}
+.number-drag-edge::before {
+  content: '';
+  width: 2px;
+  height: 12px;
+  border-radius: 4px;
+  background: currentColor;
+  opacity: .25;
+}
+.number-drag-edge:is(:hover, [data-dragging])::before { color: var(--accent); opacity: .8; }
+.readout-unit {
+  flex: 0 0 24px;
+  align-self: stretch;
+  display: grid;
+  place-items: center end;
+  padding: 0 4px;
+  color: var(--muted);
+}
+.readout-unit:is(:hover, [data-dragging]) { color: var(--accent); }
+fieldset:disabled .number-drag { cursor: default; }
 
 dialog {
   width: min(calc(100vw - 32px), 320px);
@@ -428,7 +454,7 @@ dialog::backdrop { background: #10131b78; }
 .editor-picker::-webkit-color-swatch-wrapper { padding: 0; }
 .editor-picker::-webkit-color-swatch { border: 0; border-radius: 4px; }
 .editor-picker::-moz-color-swatch { border: 0; border-radius: 4px; }
-.editor-header select, .editor-fields input {
+.editor-header select, .editor-fields label > input, .editor-number {
   min-height: 36px;
   border: 1px solid #171c26;
   border-radius: 8px;
@@ -450,7 +476,10 @@ dialog::backdrop { background: #10131b78; }
 .editor-value-row { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
 .editor-fields { flex: 1; min-width: 0; display: flex; gap: 8px; }
 .editor-fields label { flex: 1 1 0; min-width: 0; display: grid; gap: 4px; color: var(--muted); }
-.editor-fields input { width: 100%; min-width: 0; padding: 0 8px; font: 14px/20px var(--mono); }
+.editor-fields input { width: 100%; min-width: 0; font: 14px/20px var(--mono); }
+.editor-fields label > input { padding: 0 8px; }
+.editor-number { display: flex; }
+.editor-number input { padding: 0 4px 0 0; border: 0; background: transparent; }
 .editor-error { margin: 8px 0 0; color: #f2bc8a; font-size: 12px; }
 .editor-error:empty { display: none; }
 .close-button { width: 36px; height: 36px; }

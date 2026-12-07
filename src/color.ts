@@ -4,6 +4,12 @@ export type Adjustment = 'hue' | 'saturation' | 'lightness' | 'brightness' | 'co
 export type Adjustments = Record<Adjustment, number>;
 export type ColorFormat = 'HEX' | 'HSB' | 'RGB' | 'HSL';
 
+export const colorChannelMax = {
+  HSB: [360, 100, 100],
+  HSL: [360, 100, 100],
+  RGB: [255, 255, 255],
+} as const;
+
 export const controls = {
   hue: { min: -180, max: 180, step: 1, unit: '°', label: 'Hue' },
   saturation: { min: -100, max: 100, step: 1, unit: '%', label: 'Saturation' },
@@ -136,7 +142,7 @@ export function formatColor(color: Color, format: ColorFormat): string[] {
 export function parseColor(values: string[], format: ColorFormat): Color | null {
   if (format === 'HEX') return parseHex(values[0] ?? '');
   if (values.length !== 3 || values.some(value => !value.trim())) return null;
-  const max = format === 'RGB' ? [255, 255, 255] : [360, 100, 100];
+  const max = colorChannelMax[format];
   const numbers = values.map(Number);
   if (numbers.some((value, index) => !Number.isFinite(value) || value < 0 || value > max[index])) return null;
   const [first, second, third] = numbers;

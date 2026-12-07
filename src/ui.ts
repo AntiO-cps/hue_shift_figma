@@ -1,5 +1,5 @@
 import {
-  adjustColor, clamp, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
+  adjustColor, clamp, colorChannelMax, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
@@ -84,6 +84,13 @@ let validDraft = true;
 let wheelAnimation: Animation | undefined;
 let toneSignature = '';
 let clipboard: { edit: ImageAdjustments; colors?: Map<string, ImageAdjustments> } | undefined;
+let valueDrag: {
+  handle: HTMLElement;
+  pointer: number;
+  wheelColor: boolean;
+  move(event: PointerEvent): void;
+  finish(commit: boolean): void;
+} | undefined;
 
 type Movement = {
   positions: Map<string, HueColor>;
@@ -295,7 +302,7 @@ for (const button of modes) {
 
 function showLock() {
   const wheelSliderFocused = document.activeElement?.matches('#color-controls input[type="range"]');
-  const linked = drag?.movement.linked ?? (locked !== Boolean(bindingModifier && wheelSliderFocused));
+  const linked = drag?.movement.linked ?? (locked !== Boolean(bindingModifier && (wheelSliderFocused || valueDrag?.wheelColor)));
   lock.setAttribute('aria-pressed', String(Boolean(linked)));
 }
 
@@ -367,7 +374,7 @@ function positionColor(event: PointerEvent) {
 
 wheel.addEventListener('pointerdown', event => {
   const marker = (event.target as HTMLElement).closest<HTMLButtonElement>('.marker');
-  if (event.button !== 0 || drag || !active) return;
+  if (event.button !== 0 || drag || valueDrag || !active) return;
   if (pendingSlider) checkpoint();
   stopWheelMotion();
   if (marker?.dataset.id) activate(marker.dataset.id);
@@ -397,6 +404,10 @@ wheel.addEventListener('pointerdown', event => {
 });
 
 window.addEventListener('pointermove', event => {
+  if (valueDrag?.pointer === event.pointerId) {
+    valueDrag.move(event);
+    return;
+  }
   if (!drag || drag.pointer !== event.pointerId) return;
   if (!drag.started) {
     if (Math.hypot(event.clientX - drag.x, event.clientY - drag.y) < 3) return;
@@ -417,6 +428,7 @@ function finishDrag(commit = true) {
 for (const type of ['pointerup', 'pointercancel', 'lostpointercapture'] as const) {
   window.addEventListener(type, event => {
     if (drag?.pointer === event.pointerId) finishDrag();
+    if (valueDrag?.pointer === event.pointerId) finishValueDrag();
   });
 }
 for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) {
@@ -431,6 +443,7 @@ for (const type of ['keydown', 'keyup', 'pointerdown', 'pointermove'] as const) 
 }
 window.addEventListener('blur', () => {
   finishDrag();
+  finishValueDrag();
   if (frame || sliderCheckpoint) checkpoint();
   shiftHeld = bindingModifier = false;
   showLock();
@@ -514,6 +527,71 @@ loadSelection.addEventListener('click', () => {
   send({ type: 'load-selection', session });
 });
 
+function dragHandle(className: string) {
+  const handle = document.createElement('span');
+  handle.className = `number-drag ${className}`;
+  handle.setAttribute('aria-hidden', 'true');
+  handle.title = 'Drag to adjust';
+  return handle;
+}
+
+function finishValueDrag(commit = true) {
+  if (!valueDrag) return;
+  const { handle, pointer, finish } = valueDrag;
+  valueDrag = undefined;
+  handle.removeAttribute('data-dragging');
+  if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+  showLock();
+  finish(commit);
+}
+
+function enableValueDrag(
+  input: HTMLInputElement, handles: HTMLElement[],
+  { min, max, step }: { min: number; max: number; step: number },
+  read: () => number, update: (value: number, event: PointerEvent) => void,
+  begin = () => {}, end = (_commit: boolean) => {},
+) {
+  const unitsPerPixel = Math.min(1, (max - min) / 240);
+  const precision = String(step).split('.')[1]?.length ?? 0;
+  for (const handle of handles) handle.addEventListener('pointerdown', event => {
+    if (event.button !== 0 || valueDrag || drag || input.matches(':disabled')) return;
+    event.preventDefault();
+    let origin = event.clientX;
+    let value = 0;
+    let start = 0;
+    let started = false;
+    handle.setPointerCapture(event.pointerId);
+    valueDrag = {
+      handle, pointer: event.pointerId, wheelColor: !!input.closest('#color-controls'),
+      move(event) {
+        const distance = event.clientX - origin;
+        if (!started) {
+          if (Math.abs(distance) < 3) return;
+          begin();
+          start = value = read();
+          if (event.pointerType !== 'touch') input.focus({ preventScroll: true });
+          started = true;
+          handle.setAttribute('data-dragging', '');
+        }
+        const requested = start + Math.round(distance * unitsPerPixel / step) * step;
+        const next = Number(clamp(requested, min, max).toFixed(precision));
+        if (requested < min || requested > max) {
+          origin = event.clientX;
+          start = next;
+        }
+        if (next === value) return;
+        value = next;
+        input.value = String(value);
+        update(value, event);
+      },
+      finish(commit) {
+        if (started) end(commit);
+      },
+    };
+    showLock();
+  });
+}
+
 function makeControl(
   id: string,
   config: { label: string; min: number; max: number; step: number; unit: string },
@@ -544,10 +622,21 @@ function makeControl(
   input.max = range.max;
   input.step = range.step;
   input.setAttribute('aria-label', id === 'wheel-level' ? 'HSB value' : `${config.label} value`);
-  const unit = document.createElement('span');
+  const edge = dragHandle('number-drag-edge');
+  const unit = dragHandle('readout-unit');
   unit.textContent = config.unit;
-  readout.append(input, unit);
+  readout.append(edge, input, unit);
   row.append(label, range, readout);
+
+  enableValueDrag(input, [edge, unit], config, () => range.valueAsNumber,
+    (value, event) => update(value, event.ctrlKey || event.metaKey),
+    () => {
+      if (document.activeElement instanceof HTMLInputElement) document.activeElement.blur();
+      if (recordChanges && pendingSlider) checkpoint();
+    }, commit => {
+      end();
+      if (recordChanges && commit) checkpoint();
+    });
 
   let pointerEdit = false;
   range.addEventListener('pointerdown', () => {
@@ -680,6 +769,7 @@ function editorInputs() {
 function fillEditor(color: Color, focus = false) {
   const format = selector.value as ColorFormat;
   const fields = fieldLabels[format];
+  finishValueDrag(false);
   editorFields.replaceChildren();
   const values = editorValues(color, format);
   for (const [index, name] of fields.entries()) {
@@ -691,7 +781,22 @@ function fillEditor(color: Color, focus = false) {
     input.autocomplete = 'off';
     input.spellcheck = false;
     input.value = values[index];
-    label.append(input);
+    if (format === 'HEX') {
+      label.append(input);
+    } else {
+      const field = document.createElement('span');
+      field.className = 'editor-number';
+      const edge = dragHandle('number-drag-edge');
+      field.append(edge, input);
+      label.append(field);
+      enableValueDrag(input, [edge], { min: 0, max: colorChannelMax[format][index], step: 0.01 },
+        () => Number(input.value), () => input.dispatchEvent(new Event('input', { bubbles: true })),
+        () => {
+          if (validDraft || !colorDraft) return;
+          const values = editorValues(colorDraft.color, format);
+          editorInputs().forEach((field, index) => { field.value = values[index]; });
+        });
+    }
     editorFields.append(label);
   }
 
@@ -733,6 +838,7 @@ function restoreDraftTarget() {
 }
 
 function cancelEditor() {
+  finishValueDrag(false);
   restoreDraftTarget();
   colorDraft = undefined;
   editor.close();
@@ -773,6 +879,7 @@ editor.addEventListener('cancel', event => {
   cancelEditor();
 });
 function closeEditor() {
+  finishValueDrag(false);
   colorDraft = undefined;
   editor.close();
   checkpoint();
@@ -855,6 +962,7 @@ window.addEventListener('keydown', event => {
   event.stopPropagation();
   if (focused instanceof HTMLInputElement && focused.type === 'number') focused.blur();
   const redo = key === 'y' || event.shiftKey;
+  finishValueDrag();
   if (view === 'images' && imageEditor.undoDraft(!redo)) return;
   if (drag) finishDrag();
   else if (frame || sliderCheckpoint) checkpoint();
@@ -885,6 +993,7 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   if (editor.open) editor.close();
   colorDraft = undefined;
   finishDrag(false);
+  finishValueDrag(false);
   stopWheelMotion();
   session = message.session;
   const selection = message.type === 'selection' ? message : undefined;
