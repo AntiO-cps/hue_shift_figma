@@ -1,4 +1,4 @@
-import { clamp, fromRgb, shiftHsl, toHex, toRgb, wrapHue, type HueColor } from './color.ts';
+import { clamp, fromRgb, hueDifference, shiftHsl, toHex, toRgb, wrapHue, type HueColor } from './color.ts';
 import { previewColor, type Edit, type Swatch } from './protocol.ts';
 
 export type WheelMode = 'saturation' | 'brightness';
@@ -65,10 +65,6 @@ export function moveLinked(
 }
 
 export type WheelAxis = 'hue' | 'radius';
-
-function hueDifference(from: number, to: number): number {
-  return wrapHue(to - from + 180) - 180;
-}
 
 export function dominantWheelAxis(anchor: HueColor, pointer: HueColor, mode: WheelMode): WheelAxis {
   const from = mode === 'saturation' ? anchor.s : anchor.level;

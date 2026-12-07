@@ -31,6 +31,10 @@ export function wrapHue(value: number): number {
   return ((value % 360) + 360) % 360;
 }
 
+export function hueDifference(from: number, to: number): number {
+  return wrapHue(to - from + 180) - 180;
+}
+
 export function sameColor(a: Color, b: Color): boolean {
   return Math.abs(a.r - b.r) < 0.000001 &&
     Math.abs(a.g - b.g) < 0.000001 &&

@@ -26,6 +26,7 @@ npm run build
 - Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Click the swatch next to the Edit Color inputs to open the system color picker. Picking a color or typing a valid value updates the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
 - **Copy adjustments** captures the relative HSB changes and Tone settings. **Paste adjustments** applies them to the destination’s source colors or image. A matching swatch keeps its own adjustments. Other colors use the active swatch’s adjustment. The next copy replaces the current clipboard entry.
+- The adjustment popover lists the source layer’s changes after Copy and the destination layer’s changes after Paste. Click outside the popover or press Escape to dismiss it.
 - Hue Shift stores adjustments on each edited layer. Reselect the layer to resume editing after reopening the plugin. Use the reset icon to restore the original paints.
 
 ### Images

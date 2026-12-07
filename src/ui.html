@@ -27,6 +27,16 @@
       <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
         <!-- mdi:restart -->
       </button>
+      <section class="adjustment-feedback" id="adjustment-feedback" aria-labelledby="adjustment-feedback-title" hidden>
+        <header>
+          <h2 id="adjustment-feedback-title"></h2>
+          <button type="button" class="icon-button" id="close-adjustment-feedback" aria-label="Close adjustment details" title="Close">
+            <!-- mdi:close -->
+          </button>
+        </header>
+        <div class="adjustment-feedback-content" id="adjustment-feedback-content" tabindex="0"></div>
+      </section>
+      <span class="visually-hidden" id="adjustment-feedback-status" role="status"></span>
     </header>
 
     <div class="workspace">

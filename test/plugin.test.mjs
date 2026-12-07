@@ -5,6 +5,7 @@ import vm from 'node:vm';
 import { build } from 'esbuild';
 import { adjustColor, formatColor, neutral, parseColor, parseHex, sameColor, toHex } from '../src/color.ts';
 import { isAnimatedImage, neutralImage, rasterTransform } from '../src/image-color.ts';
+import { imageChanges, toneChanges, wheelChanges } from '../src/adjustment-changes.ts';
 import { previewColor } from '../src/protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders } from '../src/wheel.ts';
 
@@ -82,6 +83,32 @@ async function runPlugin(selection, { metadata = new Map(), images = new Map(), 
 function edit(changes = {}, targets = {}) {
   return { adjustments: { ...neutral, ...changes }, targets };
 }
+
+test('adjustment feedback shows only changed channels with signs and units', () => {
+  assert.deepEqual(wheelChanges({ h: 350, s: 0.8, level: 0.7 }, { h: 10, s: 0.75, level: 0.7 }), [
+    { label: 'Hue', value: '+20°' },
+    { label: 'Saturation', value: '-5%' },
+  ]);
+  assert.deepEqual(wheelChanges({ h: 0, s: 0.5, level: 1 }, { h: 360, s: 0.50000001, level: 1 }), []);
+  assert.deepEqual(toneChanges({ ...neutral, brightness: 20, exposure: 0.5 }, { ...neutral, contrast: 12 }), [
+    { label: 'Brightness', value: '-20%' },
+    { label: 'Contrast', value: '+12%' },
+    { label: 'Exposure', value: '-0.5 EV' },
+  ]);
+});
+
+test('image feedback distinguishes Colorize settings from relative adjustments', () => {
+  const colorized = { ...neutralImage, hue: 190, saturation: 25, exposure: 0.5, colorize: true };
+  assert.deepEqual(imageChanges(neutralImage, colorized), [
+    { label: 'Hue', value: '190°' },
+    { label: 'Saturation', value: '25%' },
+    { label: 'Exposure', value: '+0.5 EV' },
+    { label: 'Colorize', value: 'On' },
+  ]);
+  assert.deepEqual(imageChanges(colorized, { ...colorized, colorize: false }), [{ label: 'Colorize', value: 'Off' }]);
+  assert.deepEqual(imageChanges({ ...colorized, hue: 350 }, { ...colorized, hue: 10 }), [{ label: 'Hue', value: '+20°' }]);
+  assert.deepEqual(imageChanges(colorized, colorized), []);
+});
 
 test('200 layers load automatically', async () => {
   const nodes = Array.from({ length: 200 }, (_, index) => shape(`layer-${index}`, [solid('#FF0000')]));

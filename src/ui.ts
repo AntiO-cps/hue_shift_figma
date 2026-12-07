@@ -1,9 +1,10 @@
 import {
-  adjustColor, clamp, colorChannelMax, controls, formatColor, fromRgb, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
+  adjustColor, clamp, colorChannelMax, controls, formatColor, fromRgb, hueDifference, neutral, parseColor, sameColor, toHex, toRgb, wrapHue,
   type Adjustment, type Adjustments, type Color, type ColorFormat, type HueColor,
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
-import { imageColorPosition, type ImageAdjustments } from './image-color.ts';
+import { imageColorPosition, neutralImage, type ImageAdjustments } from './image-color.ts';
+import { imageChanges, toneChanges, wheelChanges, type AdjustmentChange } from './adjustment-changes.ts';
 import { type Edit, type ImageSource, type PluginMessage, type Swatch, type Target, type UIMessage } from './protocol.ts';
 import { dominantWheelAxis, moveFromPointer, moveLinked, project, swatchState, unproject, wheelColors, wheelEdit, wheelSliders, type WheelAxis, type WheelMode } from './wheel.ts';
 
@@ -43,6 +44,10 @@ const notice = element('notice');
 const resetButton = element<HTMLButtonElement>('reset');
 const copyButton = element<HTMLButtonElement>('copy-adjustments');
 const pasteButton = element<HTMLButtonElement>('paste-adjustments');
+const feedback = element('adjustment-feedback');
+const feedbackTitle = element('adjustment-feedback-title');
+const feedbackContent = element('adjustment-feedback-content');
+const feedbackStatus = element('adjustment-feedback-status');
 const editorButton = element<HTMLButtonElement>('open-editor');
 const currentHex = element('current-hex');
 const editor = element<HTMLDialogElement>('color-editor');
@@ -84,6 +89,7 @@ let validDraft = true;
 let wheelAnimation: Animation | undefined;
 let toneSignature = '';
 let clipboard: { edit: ImageAdjustments; colors?: Map<string, ImageAdjustments> } | undefined;
+let feedbackTrigger: HTMLButtonElement | undefined;
 let valueDrag: {
   handle: HTMLElement;
   pointer: number;
@@ -908,18 +914,95 @@ function relativeChange(before: number, after: number) {
   return (after - before) / (after > before ? 1 - before : before) * 100;
 }
 
+function changeList(changes: AdjustmentChange[]) {
+  const list = document.createElement('dl');
+  for (const { label, value } of changes) {
+    const row = document.createElement('div');
+    const name = document.createElement('dt');
+    const detail = document.createElement('dd');
+    name.textContent = label;
+    detail.textContent = value;
+    row.append(name, detail);
+    list.append(row);
+  }
+  return list;
+}
+
+type SwatchChanges = { id: string; changes: AdjustmentChange[] };
+
+function showAdjustmentFeedback(
+  trigger: HTMLButtonElement, title: string, shared: AdjustmentChange[], bySwatch: SwatchChanges[] = [],
+) {
+  const groups = new Map<string, { ids: string[]; changes: AdjustmentChange[] }>();
+  for (const { id, changes } of bySwatch) {
+    if (!changes.length) continue;
+    const key = JSON.stringify(changes);
+    const group = groups.get(key);
+    if (group) group.ids.push(id);
+    else groups.set(key, { ids: [id], changes });
+  }
+
+  const fragment = document.createDocumentFragment();
+  const [first] = groups.values();
+  if (groups.size === 1 && first.ids.length === bySwatch.length) {
+    fragment.append(changeList([...first.changes, ...shared]));
+  } else {
+    if (shared.length) fragment.append(changeList(shared));
+    for (const { ids, changes } of groups.values()) {
+      const caption = document.createElement('p');
+      caption.className = 'adjustment-swatch-group';
+      caption.textContent = ids.length === 1 ? ids[0] : `${ids.length} swatches`;
+      fragment.append(caption, changeList(changes));
+    }
+  }
+
+  const changed = fragment.hasChildNodes();
+  if (!changed) {
+    const empty = document.createElement('p');
+    empty.textContent = 'No changes';
+    fragment.append(empty);
+  }
+  feedbackTrigger = trigger;
+  feedbackTitle.textContent = title;
+  feedbackContent.replaceChildren(fragment);
+  feedback.hidden = false;
+  feedbackContent.scrollTop = 0;
+  feedbackStatus.textContent = changed ? title : 'No changes';
+}
+
+function closeAdjustmentFeedback(restoreFocus = false) {
+  if (restoreFocus && feedback.contains(document.activeElement)) feedbackTrigger?.focus();
+  feedback.hidden = true;
+  feedbackTrigger = undefined;
+  feedbackStatus.textContent = '';
+}
+
+element('close-adjustment-feedback').addEventListener('click', () => closeAdjustmentFeedback(true));
+function dismissFeedbackOutside(event: Event) {
+  const target = event.target;
+  if (feedback.hidden || !(target instanceof Node)) return;
+  if ([feedback, copyButton, pasteButton].some(element => element.contains(target))) return;
+  closeAdjustmentFeedback();
+}
+
+document.addEventListener('pointerdown', dismissFeedbackOutside);
+document.addEventListener('focusin', dismissFeedbackOutside);
+
 copyButton.addEventListener('click', () => {
   if (view === 'images') {
     clipboard = { edit: imageEditor.getAdjustments() };
+    showAdjustmentFeedback(copyButton, 'Copied adjustments', imageChanges(neutralImage, clipboard.edit));
   } else {
     const current = wheelEdit(edit());
     const { brightness, contrast, exposure } = adjustments;
+    const bySwatch: SwatchChanges[] = [];
     const colors = new Map(swatches.map(source => {
       const before = fromRgb(source.color, 'HSB');
       const after = swatchState(source, current).position;
+      bySwatch.push({ id: source.id, changes: wheelChanges(before, after) });
       return [source.id, {
         brightness, contrast, exposure, colorize: false,
-        hue: wrapHue(after.h - before.h + 180) - 180,
+        hue: hueDifference(before.h, after.h),
         saturation: relativeChange(before.s, after.s),
         value: relativeChange(before.level, after.level),
       }];
@@ -927,6 +1010,7 @@ copyButton.addEventListener('click', () => {
     const selectedEdit = colors.get(active);
     if (!selectedEdit) return;
     clipboard = { edit: selectedEdit, colors };
+    showAdjustmentFeedback(copyButton, 'Copied adjustments', toneChanges(neutral, adjustments), bySwatch);
   }
   refreshReset();
 });
@@ -934,10 +1018,14 @@ copyButton.addEventListener('click', () => {
 pasteButton.addEventListener('click', () => {
   if (!clipboard) return;
   if (view === 'images') {
+    const changes = imageChanges(imageEditor.getAdjustments(), clipboard.edit);
     imageEditor.setDraft(clipboard.edit);
+    showAdjustmentFeedback(pasteButton, 'Pasted adjustments', changes);
     return;
   }
   if (frame || sliderCheckpoint) checkpoint();
+  const before = wheelEdit(edit());
+  const beforeTone = adjustments;
   const { brightness, contrast, exposure } = clipboard.edit;
   adjustments = { ...neutral, brightness, contrast, exposure };
   targets = {};
@@ -950,9 +1038,20 @@ pasteButton.addEventListener('click', () => {
   }
   render();
   checkpoint();
+  const after = wheelEdit(edit());
+  const bySwatch = swatches.map(swatch => ({
+    id: swatch.id,
+    changes: wheelChanges(swatchState(swatch, before).position, swatchState(swatch, after).position),
+  }));
+  showAdjustmentFeedback(pasteButton, 'Pasted adjustments', toneChanges(beforeTone, adjustments), bySwatch);
 });
 
 window.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !feedback.hidden && !editor.open) {
+    closeAdjustmentFeedback(true);
+    event.preventDefault();
+    return;
+  }
   if (event.altKey || !(event.metaKey || event.ctrlKey) || event.defaultPrevented) return;
   const focused = event.target;
   if (editor.open || !selectionLimit.hidden) return;
@@ -960,6 +1059,7 @@ window.addEventListener('keydown', event => {
   if (key !== 'z' && key !== 'y') return;
   event.preventDefault();
   event.stopPropagation();
+  closeAdjustmentFeedback();
   if (focused instanceof HTMLInputElement && focused.type === 'number') focused.blur();
   const redo = key === 'y' || event.shiftKey;
   finishValueDrag();
@@ -988,6 +1088,7 @@ window.addEventListener('message', (event: MessageEvent<{ pluginMessage?: Plugin
   }
   if (message.type !== 'selection' && message.type !== 'selection-limit') return;
 
+  closeAdjustmentFeedback();
   clearPreviewRequest();
   clearSliderCheckpoint();
   if (editor.open) editor.close();
