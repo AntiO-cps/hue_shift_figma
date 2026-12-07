@@ -25,8 +25,8 @@ npm run build
 - Drag a number field’s left grip or its unit to adjust the value. Dragging right raises it. Click the number to type a value directly. This also works for numeric fields in Edit Color.
 - Double-click a node or swatch to edit HEX, HSB, RGB, or HSL. Click the swatch next to the Edit Color inputs to open the system color picker. Picking a color or typing a valid value updates the canvas immediately. Enter closes the editor, and Escape cancels the color edit.
 - Use **Cmd/Ctrl+Z** to undo and **Cmd/Ctrl+Shift+Z** or **Ctrl+Y** to redo while the plugin has focus. Text fields keep their own editing shortcuts.
-- Open the clipboard to see changes made since you selected the layer. **CPY** copies those changes, with linked edits and Tone first, followed by adjustments for individual swatches. **PST** applies the copied changes to the destination’s current settings. Individual adjustments apply to matching swatches. Click outside or press Escape to dismiss the popover.
-- Hue Shift stores adjustments on each edited layer. Reselect the layer to resume editing after reopening the plugin. Use the reset icon to restore the original paints.
+- Open **Adjustment Details** to see changes made since you selected the layer. **Copy Changes** copies those changes, with linked edits and Tone first, followed by adjustments for individual swatches. **Paste Changes** applies the copied changes to the destination’s current settings. Individual adjustments apply to matching swatches. Click outside or press Escape to dismiss the popover.
+- Hue Shift stores adjustments on each edited layer. Reselect the layer to resume editing after reopening the plugin. Use **Reset** in Adjustment Details to restore the original paints.
 
 ### Images
 

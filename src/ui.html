@@ -18,23 +18,24 @@
         <!-- mdi:link-variant-off -->
         <!-- mdi:link-variant -->
       </button>
-      <button type="button" class="icon-button" id="adjustment-clipboard" aria-label="Adjustment clipboard" title="Adjustment clipboard" aria-expanded="false" aria-controls="adjustment-feedback" disabled>
-        <!-- mdi:clipboard-outline -->
+      <button type="button" class="icon-button" id="adjustment-clipboard" aria-label="Adjustment details" title="Adjustment details" aria-expanded="false" aria-controls="adjustment-feedback" disabled>
+        <!-- mdi:information-outline -->
       </button>
-      <button type="button" class="icon-button" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
-        <!-- mdi:restart -->
-      </button>
-      <section class="adjustment-feedback" id="adjustment-feedback" aria-label="Clipboard details" hidden>
-        <header>
-          <div class="adjustment-clipboard-actions">
-            <button type="button" id="copy-adjustments" aria-label="Copy adjustments" title="Copy adjustments" disabled>CPY</button>
-            <button type="button" id="paste-adjustments" aria-label="Paste adjustments" title="Paste adjustments" disabled>PST</button>
-          </div>
+      <section class="adjustment-feedback" id="adjustment-feedback" aria-label="Adjustment actions" hidden>
+        <div class="adjustment-clipboard-actions">
+          <button type="button" id="copy-adjustments" disabled>Copy Changes</button>
+          <button type="button" id="paste-adjustments" disabled>Paste Changes</button>
+        </div>
+        <div class="adjustment-feedback-content" id="adjustment-feedback-content" tabindex="0"></div>
+        <footer>
+          <button type="button" class="adjustment-reset" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
+            <!-- mdi:restart -->
+            Reset
+          </button>
           <button type="button" class="icon-button" id="close-adjustment-feedback" aria-label="Close adjustment details" title="Close">
             <!-- mdi:close -->
           </button>
-        </header>
-        <div class="adjustment-feedback-content" id="adjustment-feedback-content" tabindex="0"></div>
+        </footer>
       </section>
       <span class="visually-hidden" id="adjustment-feedback-status" role="status"></span>
     </header>

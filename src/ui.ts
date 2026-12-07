@@ -917,6 +917,7 @@ editorFields.addEventListener('keydown', event => {
 editorButton.addEventListener('click', () => openEditor(active));
 
 resetButton.addEventListener('click', () => {
+  closeAdjustmentFeedback(true);
   if (view === 'images' && imageEditor.hasDraft()) {
     imageEditor.resetDraft();
     return;
@@ -1045,7 +1046,7 @@ copyButton.addEventListener('click', () => {
   refreshReset();
   showSelectionFeedback();
   feedback.dataset.action = 'copy';
-  feedbackStatus.textContent = 'Copied adjustments';
+  feedbackStatus.textContent = 'Copied changes';
 });
 
 function imageTransfer(transfer: ColorTransfer): ImageAdjustments {
@@ -1117,7 +1118,7 @@ pasteButton.addEventListener('click', () => {
   }
   if (view === 'colors' && clipboardBaseline) copyButton.disabled = !hasColorChanges(colorTransfer(clipboardBaseline.colors, edit()));
   feedback.dataset.action = 'paste';
-  feedbackStatus.textContent = 'Pasted adjustments';
+  feedbackStatus.textContent = 'Pasted changes';
 });
 
 window.addEventListener('keydown', event => {
