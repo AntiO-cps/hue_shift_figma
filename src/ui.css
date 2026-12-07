@@ -181,11 +181,14 @@ button:focus-visible, select:focus-visible, input:focus-visible {
 .wheel-filter { position: absolute; pointer-events: none; }
 .wheel[data-tone] :is(.wheel-disc, .wheel-fade) { filter: url("#wheel-tone"); }
 .wheel-grid {
-  background:
-    repeating-radial-gradient(circle closest-side, transparent 0 19.5%, #17202b44 19.5% 20%),
-    repeating-conic-gradient(from -.3deg, #17202b43 0 .6deg, transparent .6deg 30deg);
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: #333c4b;
+  stroke-width: 1px;
   pointer-events: none;
 }
+.wheel-grid :is(circle, path) { vector-effect: non-scaling-stroke; }
 .wheel-center {
   position: absolute;
   top: 50%;

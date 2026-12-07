@@ -58,7 +58,15 @@
                 </svg>
                 <div class="wheel-disc" id="wheel-disc"></div>
                 <div class="wheel-fade" id="wheel-fade" aria-hidden="true"></div>
-                <div class="wheel-grid"></div>
+                <svg class="wheel-grid" viewBox="0 0 200 200" aria-hidden="true" focusable="false">
+                  <g opacity=".5">
+                    <circle cx="100" cy="100" r="20"/>
+                    <circle cx="100" cy="100" r="40"/>
+                    <circle cx="100" cy="100" r="60"/>
+                    <circle cx="100" cy="100" r="80"/>
+                    <path d="M100 0v200 M0 100h200 M13.397 50l173.206 100 M50 13.397l100 173.206 M186.603 50l-173.206 100 M150 13.397l-100 173.206"/>
+                  </g>
+                </svg>
                 <div class="wheel-center"></div>
                 <div class="needle" id="needle" hidden></div>
                 <div class="wheel-markers" id="markers"></div>
