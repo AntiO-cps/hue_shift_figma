@@ -23,8 +23,14 @@
       </button>
       <section class="adjustment-feedback" id="adjustment-feedback" aria-label="Adjustment actions" hidden>
         <div class="adjustment-clipboard-actions">
-          <button type="button" class="action-button compact-button" id="copy-adjustments" data-tooltip="Copy changes made since the selection was loaded" disabled>Copy Changes</button>
-          <button type="button" class="action-button compact-button" id="paste-adjustments" data-tooltip="Paste copied changes onto the current selection" disabled>Paste Changes</button>
+          <button type="button" class="action-button compact-button" id="copy-adjustments" data-tooltip="Copy changes made since the selection was loaded" disabled>
+            <!-- mdi:content-copy -->
+            Copy Changes
+          </button>
+          <button type="button" class="action-button compact-button" id="paste-adjustments" data-tooltip="Paste copied changes onto the current selection" disabled>
+            <!-- mdi:content-paste -->
+            Paste Changes
+          </button>
         </div>
         <div class="adjustment-feedback-content" id="adjustment-feedback-content" tabindex="0"></div>
         <footer>
@@ -32,7 +38,7 @@
             <!-- mdi:restart -->
             Reset
           </button>
-          <button type="button" class="action-button icon-button compact-button" id="close-adjustment-feedback" aria-label="Close adjustment details" data-tooltip="Close adjustment details">
+          <button type="button" class="action-button icon-button compact-button" id="close-adjustment-feedback" aria-label="Close adjustment details">
             <!-- mdi:close -->
           </button>
         </footer>
@@ -169,7 +175,7 @@
           </select>
           <!-- mdi:chevron-down -->
         </div>
-        <button type="button" class="action-button icon-button" id="close-editor" aria-label="Close color editor" data-tooltip="Close the editor and keep this color">
+        <button type="button" class="action-button icon-button" id="close-editor" aria-label="Close color editor">
           <!-- mdi:close -->
         </button>
       </header>

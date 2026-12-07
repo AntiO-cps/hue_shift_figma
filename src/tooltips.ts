@@ -73,7 +73,8 @@ export function mountTooltips(tooltip: HTMLElement) {
   document.addEventListener('pointerover', event => {
     if (event.buttons || event.pointerType === 'touch') return;
     hovered = target(event.target);
-    reveal(hovered ?? focused, hovered ? 350 : 0);
+    const button = event.target instanceof Element && event.target.closest('button');
+    reveal(hovered ?? (button ? undefined : focused), hovered ? 350 : 0);
   });
   document.addEventListener('pointerout', event => {
     if (!hovered || target(event.target) !== hovered || target(event.relatedTarget) === hovered) return;

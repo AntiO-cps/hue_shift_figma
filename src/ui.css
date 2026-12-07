@@ -188,7 +188,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   z-index: 4;
   top: 100%;
   right: 16px;
-  width: min(224px, calc(100% - 32px));
+  width: min(240px, calc(100% - 32px));
   padding: 8px;
   border: 1px solid #465062;
   border-radius: 12px;
