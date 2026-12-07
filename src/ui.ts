@@ -4,6 +4,7 @@ import {
 } from './color.ts';
 import { mountImageEditor } from './image-editor.ts';
 import { imageColorPosition, neutralImage, type ImageAdjustments } from './image-color.ts';
+import { mountTooltips } from './tooltips.ts';
 import {
   applyImageChanges, imageChanges, neutralWheel, shiftWheel, splitWheelChanges, toneChanges, toneDelta,
   wheelDelta, wheelDeltaChanges, type AdjustmentChange,
@@ -58,6 +59,7 @@ const editorFields = element('editor-fields');
 const editorPicker = element<HTMLInputElement>('editor-picker');
 const editorError = element('editor-error');
 const selector = element<HTMLSelectElement>('format');
+const dismissTooltip = mountTooltips(element('control-tooltip'));
 
 const paintUI = new Map<string, { marker: HTMLButtonElement; swatch: HTMLButtonElement }>();
 const swatchesPerPage = 120;
@@ -203,7 +205,7 @@ function render() {
       button.style.setProperty('--swatch', button === marker ? toHex(adjustColor(color, tone)) : hex);
       button.setAttribute('aria-pressed', String(selected));
       button.setAttribute('aria-label', `${hex}, ${count} occurrences`);
-      button.title = `${hex} · Double-click to edit`;
+      button.dataset.tooltip = `${hex} · Double-click to edit`;
     }
     if (selected) {
       currentHex.textContent = hex;
@@ -241,6 +243,9 @@ function refreshReset() {
   resetButton.disabled = view === 'images'
     ? imageEditor.isBusy() || !hasOriginals && !imageEditor.hasDraft() && !imageEditor.hasApplied()
     : !swatches.length || !hasOriginals && !Object.keys(targets).length && !Object.values(adjustments).some(Boolean);
+  resetButton.dataset.tooltip = view === 'images'
+    ? imageEditor.hasDraft() ? 'Discard changes to the current image draft' : 'Restore the original image'
+    : 'Restore the selected colors to their original values';
   clipboardButton.disabled = view === 'images' ? !images.length || imageEditor.isBusy() : !swatches.length;
   pasteButton.disabled = clipboardButton.disabled || !clipboard;
 }
@@ -259,7 +264,6 @@ function showView(next: typeof view) {
   setVisible(imageView, photos);
   const resetLabel = photos ? 'Reset image adjustments' : 'Reset to original colors';
   resetButton.setAttribute('aria-label', resetLabel);
-  resetButton.title = resetLabel;
   setVisible(viewSwitchRegion, Boolean(images.length && (swatches.length || protectedCount)));
   viewSwitch.dataset.view = view;
   for (const button of viewSwitch.querySelectorAll<HTMLButtonElement>('button')) {
@@ -471,6 +475,7 @@ window.addEventListener('blur', () => {
 });
 
 function fillPalette() {
+  dismissTooltip();
   paintUI.clear();
   markers.replaceChildren();
   swatchesBar.replaceChildren();
@@ -552,7 +557,7 @@ function dragHandle(className: string) {
   const handle = document.createElement('span');
   handle.className = `number-drag ${className}`;
   handle.setAttribute('aria-hidden', 'true');
-  handle.title = 'Drag to adjust';
+  handle.dataset.tooltip = 'Drag left or right to adjust';
   return handle;
 }
 
@@ -613,6 +618,21 @@ function enableValueDrag(
   });
 }
 
+const adjustmentTooltips: Record<string, string> = {
+  'wheel-h': 'Move the hue around the color wheel',
+  'wheel-s': 'Change how vivid the color is',
+  'wheel-level': 'Set the color’s HSB value from black to full brightness',
+  brightness: 'Make the selected colors lighter or darker',
+  contrast: 'Change the difference between light and dark colors',
+  exposure: 'Adjust the selected colors’ exposure in EV stops',
+  'image-hue': 'Shift image hues or set the tint when Colorize is on',
+  'image-saturation': 'Change how vivid the image colors or tint are',
+  'image-value': 'Raise or lower the image’s HSB value',
+  'image-brightness': 'Make the image lighter or darker',
+  'image-contrast': 'Change the difference between light and dark areas',
+  'image-exposure': 'Adjust the image’s exposure in EV stops',
+};
+
 function makeControl(
   id: string,
   config: { label: string; min: number; max: number; step: number; unit: string },
@@ -627,13 +647,15 @@ function makeControl(
   const label = document.createElement('label');
   label.htmlFor = id;
   label.textContent = config.label;
+  const description = adjustmentTooltips[id] ?? `Adjust ${config.label.toLowerCase()}`;
+  label.dataset.tooltip = description;
   const range = document.createElement('input');
   range.type = 'range';
   range.id = id;
   range.min = String(config.min);
   range.max = String(config.max);
   range.step = String(config.step);
-  range.title = 'Double-click to reset';
+  range.dataset.tooltip = `${description} · Double-click to reset`;
 
   const readout = document.createElement('div');
   readout.className = 'readout';
@@ -643,6 +665,7 @@ function makeControl(
   input.max = range.max;
   input.step = range.step;
   input.setAttribute('aria-label', id === 'wheel-level' ? 'HSB value' : `${config.label} value`);
+  input.dataset.tooltip = `Enter a ${config.label.toLowerCase()} value`;
   const edge = dragHandle('number-drag-edge');
   const unit = dragHandle('readout-unit');
   unit.textContent = config.unit;
@@ -784,6 +807,13 @@ const fieldLabels: Record<ColorFormat, string[]> = {
   RGB: ['R', 'G', 'B'],
 };
 
+const fieldTooltips: Record<ColorFormat, string[]> = {
+  HEX: ['Enter a hexadecimal color'],
+  HSB: ['Hue in degrees', 'Saturation as a percentage', 'HSB brightness as a percentage'],
+  HSL: ['Hue in degrees', 'Saturation as a percentage', 'Lightness as a percentage'],
+  RGB: ['Red channel from 0 to 255', 'Green channel from 0 to 255', 'Blue channel from 0 to 255'],
+};
+
 function editorInputs() {
   return [...editorFields.querySelectorAll('input')];
 }
@@ -798,6 +828,7 @@ function fillEditor(color: Color, focus = false) {
     const label = document.createElement('label');
     const input = document.createElement('input');
     label.textContent = name;
+    label.dataset.tooltip = fieldTooltips[format][index];
     input.type = 'text';
     input.inputMode = format === 'HEX' ? 'text' : 'decimal';
     input.autocomplete = 'off';

@@ -9,30 +9,30 @@
 <body>
   <main class="panel">
     <header class="toolbar" id="toolbar">
-      <div class="modes" id="modes" role="group" aria-label="Color view">
-        <button type="button" value="saturation" aria-pressed="true" title="Hue and saturation">Saturation</button>
-        <button type="button" value="brightness" aria-pressed="false" title="Hue and HSB brightness">Brightness</button>
+      <div class="segmented-control modes" id="modes" role="group" aria-label="Color view">
+        <button type="button" value="saturation" aria-pressed="true" data-tooltip="Show hue around the wheel and saturation from center to edge">Saturation</button>
+        <button type="button" value="brightness" aria-pressed="false" data-tooltip="Show hue around the wheel and HSB value from center to edge">Brightness</button>
       </div>
       <span class="image-heading" id="image-heading" hidden>Image Adjustments</span>
-      <button type="button" class="icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" title="Link color nodes · Hold Ctrl or Command to toggle while dragging">
+      <button type="button" class="action-button icon-button" id="lock" aria-label="Link color nodes" aria-pressed="true" data-tooltip="Link color nodes · Hold Ctrl or Command to toggle while dragging">
         <!-- mdi:link-variant-off -->
         <!-- mdi:link-variant -->
       </button>
-      <button type="button" class="icon-button" id="adjustment-clipboard" aria-label="Adjustment details" title="Adjustment details" aria-expanded="false" aria-controls="adjustment-feedback" disabled>
+      <button type="button" class="action-button icon-button" id="adjustment-clipboard" aria-label="Adjustment details" data-tooltip="Open adjustment details, copy, paste, and reset" aria-expanded="false" aria-controls="adjustment-feedback" disabled>
         <!-- mdi:information-outline -->
       </button>
       <section class="adjustment-feedback" id="adjustment-feedback" aria-label="Adjustment actions" hidden>
         <div class="adjustment-clipboard-actions">
-          <button type="button" id="copy-adjustments" disabled>Copy Changes</button>
-          <button type="button" id="paste-adjustments" disabled>Paste Changes</button>
+          <button type="button" class="action-button compact-button" id="copy-adjustments" data-tooltip="Copy changes made since the selection was loaded" disabled>Copy Changes</button>
+          <button type="button" class="action-button compact-button" id="paste-adjustments" data-tooltip="Paste copied changes onto the current selection" disabled>Paste Changes</button>
         </div>
         <div class="adjustment-feedback-content" id="adjustment-feedback-content" tabindex="0"></div>
         <footer>
-          <button type="button" class="adjustment-reset" id="reset" aria-label="Reset to original colors" title="Reset to original colors" disabled>
+          <button type="button" class="action-button compact-button" id="reset" aria-label="Reset to original colors" data-tooltip="Restore the selected colors to their original values" disabled>
             <!-- mdi:restart -->
             Reset
           </button>
-          <button type="button" class="icon-button" id="close-adjustment-feedback" aria-label="Close adjustment details" title="Close">
+          <button type="button" class="action-button icon-button compact-button" id="close-adjustment-feedback" aria-label="Close adjustment details" data-tooltip="Close adjustment details">
             <!-- mdi:close -->
           </button>
         </footer>
@@ -43,13 +43,13 @@
     <div class="workspace">
       <section class="palette selection-limit" id="selection-limit" aria-label="Large selection" hidden>
         <p id="selection-limit-message" role="status"></p>
-        <button type="button" class="apply-button" id="load-selection">Load selection</button>
+        <button type="button" class="action-button apply-button" id="load-selection" data-tooltip="Confirm loading this large selection">Load selection</button>
       </section>
       <div class="collapse" id="view-switch-region" inert aria-hidden="true">
         <div class="collapse-content">
-          <div class="view-switch" id="view-switch" role="group" aria-label="Selection type" data-view="colors">
-            <button type="button" value="colors" aria-pressed="true">Colors</button>
-            <button type="button" value="images" aria-pressed="false">Images</button>
+          <div class="segmented-control view-switch" id="view-switch" role="group" aria-label="Selection type" data-view="colors">
+            <button type="button" value="colors" aria-pressed="true" data-tooltip="Adjust the selection’s fills and strokes">Colors</button>
+            <button type="button" value="images" aria-pressed="false" data-tooltip="Adjust the selection’s image fills">Images</button>
           </div>
         </div>
       </div>
@@ -107,24 +107,24 @@
             <div class="palette-bar">
               <span class="empty" id="empty" role="status">Select a layer</span>
               <div class="swatches" id="swatches" aria-label="Selection swatches"></div>
-              <button type="button" class="hex-button" id="open-editor" title="Edit color" hidden>
+              <button type="button" class="action-button hex-button" id="open-editor" data-tooltip="Edit the selected color" hidden>
                 <span class="hex-text" id="current-hex">—</span>
                 <!-- mdi:pencil-outline -->
               </button>
             </div>
             <div class="palette-pages" id="palette-pages" role="group" aria-label="Swatch pages" hidden>
-              <button type="button" id="previous-swatches" aria-label="Previous swatches" title="Previous swatches">
+              <button type="button" class="action-button icon-button compact-button" id="previous-swatches" aria-label="Previous swatches" data-tooltip="Previous swatches">
                 <!-- mdi:chevron-left -->
               </button>
               <span id="palette-page" role="status"></span>
-              <button type="button" id="next-swatches" aria-label="Next swatches" title="Next swatches">
+              <button type="button" class="action-button icon-button compact-button" id="next-swatches" aria-label="Next swatches" data-tooltip="Next swatches">
                 <!-- mdi:chevron-right -->
               </button>
             </div>
             <div class="collapse" id="protected-region" inert aria-hidden="true">
               <div class="collapse-content">
-                <label class="protected-toggle">
-                  <input id="edit-protected" type="checkbox" title="Edit linked colors locally on the selected layers">
+                <label class="protected-toggle" data-tooltip="Edit linked colors locally on the selected layers">
+                  <input id="edit-protected" type="checkbox">
                   Edit Protected Colors
                 </label>
               </div>
@@ -142,12 +142,12 @@
             <canvas id="image-preview" aria-label="Image adjustment preview" hidden></canvas>
             <span id="image-status" role="status">Loading image…</span>
           </div>
-          <select id="image-sources" aria-label="Preview image" hidden></select>
+          <select id="image-sources" aria-label="Preview image" data-tooltip="Select the image to show in the preview" hidden></select>
           <fieldset id="image-color-controls" disabled><legend>Image Color</legend></fieldset>
           <fieldset id="image-tone-controls" disabled><legend>Tone</legend></fieldset>
           <footer class="image-actions">
-            <label class="colorize-control"><input type="checkbox" id="image-colorize">Colorize</label>
-            <button type="button" class="apply-button" id="apply-images" disabled>Apply</button>
+            <label class="colorize-control" data-tooltip="Tint the image with one hue while keeping its tonal variation"><input type="checkbox" id="image-colorize">Colorize</label>
+            <button type="button" class="action-button apply-button" id="apply-images" data-tooltip="Apply these adjustments to the original image at full resolution" disabled>Apply</button>
           </footer>
           <p class="notice" id="image-message" role="status"></p>
         </section>
@@ -161,7 +161,7 @@
       <header class="editor-header">
         <h2 id="editor-title">Edit color</h2>
         <div class="format-select">
-          <select id="format" aria-label="Color format">
+          <select id="format" aria-label="Color format" data-tooltip="Choose the color value format">
             <option>HEX</option>
             <option>HSB</option>
             <option>RGB</option>
@@ -169,17 +169,18 @@
           </select>
           <!-- mdi:chevron-down -->
         </div>
-        <button type="button" class="icon-button close-button" id="close-editor" aria-label="Close color editor" title="Close">
+        <button type="button" class="action-button icon-button" id="close-editor" aria-label="Close color editor" data-tooltip="Close the editor and keep this color">
           <!-- mdi:close -->
         </button>
       </header>
       <div class="editor-value-row">
-        <input class="editor-picker" id="editor-picker" type="color" aria-label="Open color picker" title="Open color picker">
+        <input class="editor-picker" id="editor-picker" type="color" aria-label="Open color picker" data-tooltip="Open color picker">
         <div class="editor-fields" id="editor-fields"></div>
       </div>
       <p class="editor-error" id="editor-error" role="status"></p>
     </form>
   </dialog>
+  <div class="control-tooltip" id="control-tooltip" role="tooltip" hidden></div>
   <!-- script -->
 </body>
 </html>
